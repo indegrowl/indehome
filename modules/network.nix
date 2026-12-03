@@ -34,7 +34,12 @@ in
             key-mgmt = "wpa-psk";
             psk = "$WIFI_PSK";
           };
-          ipv4.method = "auto";
+          # Fixed address set here: the router can't reserve one (owner, 2026-12-03).
+          ipv4 = {
+            method = "manual";
+            address1 = "192.168.1.5/24,192.168.1.1";
+            dns = "192.168.1.1;1.1.1.1;";
+          };
           ipv6.method = "auto";
         };
       };

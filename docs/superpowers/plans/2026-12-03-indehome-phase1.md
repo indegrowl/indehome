@@ -315,7 +315,7 @@ Not code. Claude prepares and the owner does each item. Tick each one when the o
   - The token goes into `secrets.yml`, and into Bitwarden too.
   - Later, when switching to the owner's own client: create a Google Cloud OAuth client (desktop app, Drive API on), set its consent screen to **In production** (tokens from a "Testing" client expire after 7 days), authorize again with `<client_id> <client_secret>`, and put all three values in `secrets.yml`.
 - [ ] **Step 4: Router and BIOS.**
-  - The owner makes a DHCP reservation of `192.168.1.5` for the laptop's `wlo1` MAC address.
+  - ~~DHCP reservation~~: the router can't do it, so `modules/network.nix` sets `192.168.1.5` statically (owner, 2026-12-03).
   - The owner checks the BIOS for "restore on AC power loss". The BIOS step is done during the session.
 - [ ] **Step 5: Write `secrets.yml`.**
   - Run `scripts/secrets.sh init`, then `scripts/secrets.sh edit` to fill all nine values.
