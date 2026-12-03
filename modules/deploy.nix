@@ -28,6 +28,8 @@ let
     set -eu
     ${setProfile}
     "$1"/bin/switch-to-configuration switch
+    # comin may be holding a connection that died with the network (see pkgs/comin-kick.sh).
+    ${pkgs.systemd}/bin/systemctl try-restart --no-block comin.service
   '';
   bootRollback = pkgs.writeShellScript "connectivity-guard-boot-rollback" ''
     set -eu
@@ -56,6 +58,11 @@ in
     };
 
     environment.systemPackages = [ health ];
+
+    networking.networkmanager.dispatcherScripts = [{
+      type = "basic";
+      source = pkgs.writeShellScript "comin-kick" (builtins.readFile ../pkgs/comin-kick.sh);
+    }];
 
     systemd.services.connectivity-guard = {
       description = "Roll back a generation that can't reach the home network";

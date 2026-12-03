@@ -35,12 +35,15 @@
           '';
         laptop-scripts = pkgs.runCommand "laptop-scripts-tests"
           { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.shellcheck ]; } ''
-            shellcheck ${./pkgs/charge-cap.sh} ${./pkgs/backlights-off.sh}
+            shellcheck -s bash ${./pkgs/charge-cap.sh} ${./pkgs/backlights-off.sh} ${./pkgs/comin-kick.sh}
             mkdir -p pkgs tests
             cp ${./pkgs/charge-cap.sh} pkgs/charge-cap.sh
             cp ${./pkgs/backlights-off.sh} pkgs/backlights-off.sh
+            cp ${./pkgs/comin-kick.sh} pkgs/comin-kick.sh
             cp ${./tests/laptop-scripts.sh} tests/laptop-scripts.sh
+            cp ${./tests/comin-kick.sh} tests/comin-kick.sh
             bash tests/laptop-scripts.sh
+            bash tests/comin-kick.sh
             touch $out
           '';
       };
