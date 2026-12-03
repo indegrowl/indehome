@@ -40,6 +40,9 @@ in
       };
     };
 
+    sops.secrets.wifi_ssid.restartUnits = [ "NetworkManager-ensure-profiles.service" ];
+    sops.secrets.wifi_psk.restartUnits = [ "NetworkManager-ensure-profiles.service" ];
+
     sops.templates."wifi.env".content = ''
       WIFI_SSID=${config.sops.placeholder.wifi_ssid}
       WIFI_PSK=${config.sops.placeholder.wifi_psk}

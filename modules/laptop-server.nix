@@ -23,17 +23,10 @@
   # Both backlights off: the main panel and the ScreenPad in the touchpad.
   systemd.services.backlights-off = {
     description = "Turn off the laptop's built-in screens";
-    after = [ "systemd-udev-settle.service" "multi-user.target" ];
     wantedBy = [ "multi-user.target" ];
     serviceConfig.Type = "oneshot";
-    script = ''
-      for b in intel_backlight asus_screenpad; do
-        d=/sys/class/backlight/$b
-        [ -d "$d" ] || continue
-        echo 0 > "$d/brightness" || true
-        [ -e "$d/bl_power" ] && echo 4 > "$d/bl_power" || true
-      done
-    '';
+    path = [ pkgs.coreutils ];
+    script = builtins.readFile ../pkgs/backlights-off.sh;
   };
 
   # NVIDIA MX250: no driver, and the device is removed from the PCI bus at boot.
@@ -47,10 +40,8 @@
     description = "Cap battery charge at 80%";
     wantedBy = [ "multi-user.target" ];
     serviceConfig.Type = "oneshot";
-    script = ''
-      f=/sys/class/power_supply/BAT0/charge_control_end_threshold
-      [ -e "$f" ] && echo 80 > "$f"
-    '';
+    path = [ pkgs.coreutils ];
+    script = builtins.readFile ../pkgs/charge-cap.sh;
   };
 
   # Battery as a UPS: clean shutdown at 10%.

@@ -24,4 +24,12 @@ out=$(scripts/check-public.sh 2>&1); rc=$?
 check vps_ip_without_port_fails '[ $rc -ne 0 ] && grep -q wg_endpoint <<<"$out"'
 git rm -q --cached $scratch; rm -f $scratch
 
+# A value committed once and removed later is still in the history that gets pushed.
+T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scripts/"
+( cd "$T/clone" && echo "router is $SSID" > old.txt && git add old.txt && git commit -qm leak \
+  && git rm -q old.txt && git commit -qm unleak )
+out=$("$T/clone/scripts/check-public.sh" 2>&1); rc=$?
+check value_in_history_fails '[ $rc -ne 0 ] && grep -q wifi_ssid <<<"$out"'
+rm -rf "$T"
+
 echo "$fails failed"; [ $fails -eq 0 ]

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Refuse to push if any secret value is in the repo, its history, or the built system.
+# Enabled per clone with: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/scripts/check-public.sh"

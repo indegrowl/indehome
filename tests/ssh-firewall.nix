@@ -8,7 +8,10 @@ let
       ../modules/base.nix
       ../modules/secrets.nix
       ../modules/network.nix
+      ../modules/deploy.nix
     ];
+    services.comin.enable = lib.mkForce false; # no GitHub in the test
+    indehome.guard.router = "192.168.1.4";     # the `lan` node stands in for the router
     # The test VLAN is 192.168.1.0/24. Shrink the "home" range so `outside` (.50) is outside it.
     indehome.ssh.allowedSources = lib.mkForce [ "192.168.1.0/28" "10.77.0.1" ];
     networking.interfaces.eth1.ipv4.addresses = lib.mkForce [{ address = "192.168.1.5"; prefixLength = 24; }];
@@ -49,5 +52,10 @@ pkgs.testers.runNixOSTest {
     with subtest("fail2ban never bans the VPS tunnel address"):
         server.wait_for_unit("fail2ban.service")
         server.succeed("grep -E '^ignoreip' /etc/fail2ban/jail.local | grep -q '10.77.0.1'")
+
+    with subtest("health check passes, and fails once the SSH firewall rule is gone"):
+        server.succeed("connectivity-health")
+        server.succeed("nft flush chain inet nixos-fw input-allow")
+        server.fail("connectivity-health")
   '';
 }

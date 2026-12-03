@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Leak check, run before every push: fails if any value from secrets.yml appears in a tracked
-# file or in the built system's generated config (/etc files, systemd units). Prints secret
-# NAMES only, never values. Values travel through a pipe, never to disk.
+# Leak check, run before every push (installed as the pre-push hook, see .githooks/): fails if any
+# value from secrets.yml appears in a tracked file, anywhere in the commit history, or in the built
+# system's generated /etc (config files and unit files; unit scripts are covered by the tracked-file
+# check, since everything in them comes from this repo). Prints secret NAMES only, never values.
+# Values travel through a pipe, never to disk.
 # Env: SECRETS_CMD (default: scripts/secrets.sh cat) prints the decrypted YAML.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd); cd "$REPO"
@@ -22,12 +24,16 @@ pairs=$(printf '%s\n' "$secrets" | sed -nE 's/^([a-z_]+):[[:space:]]*(.*)$/\1\t\
 printf '%s\n' "$pairs" | scripts/nix.sh sh -c '
   set -eu
   git config --global --add safe.directory /repo
-  top=$(nix build .#nixosConfigurations.indehome.config.system.build.toplevel --no-link --print-out-paths 2>/dev/null)
+  top=$(nix build .#nixosConfigurations.indehome.config.system.build.toplevel --no-link --print-out-paths 2>/tmp/build.log) \
+    || { tail -20 /tmp/build.log; echo "check-public: the system does not build"; exit 1; }
   bad=0
   while IFS="	" read -r name value; do
     [ -n "$name" ] || continue
-    if git ls-files -z | xargs -0 grep -lF -- "$value" >/dev/null 2>&1; then
+    if git grep -qF -- "$value"; then
       echo "LEAK: $name appears in a tracked file"; bad=1
+    fi
+    if git rev-list --all | xargs -r git grep -qF -- "$value" 2>/dev/null; then
+      echo "LEAK: $name appears in the commit history"; bad=1
     fi
     if grep -RqF -- "$value" "$top/etc" 2>/dev/null; then
       echo "LEAK: $name appears in the built system config"; bad=1

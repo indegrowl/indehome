@@ -33,6 +33,16 @@
             bash ${./tests/connectivity-guard.sh} ${./pkgs/connectivity-guard.sh}
             touch $out
           '';
+        laptop-scripts = pkgs.runCommand "laptop-scripts-tests"
+          { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.shellcheck ]; } ''
+            shellcheck ${./pkgs/charge-cap.sh} ${./pkgs/backlights-off.sh}
+            mkdir -p pkgs tests
+            cp ${./pkgs/charge-cap.sh} pkgs/charge-cap.sh
+            cp ${./pkgs/backlights-off.sh} pkgs/backlights-off.sh
+            cp ${./tests/laptop-scripts.sh} tests/laptop-scripts.sh
+            bash tests/laptop-scripts.sh
+            touch $out
+          '';
       };
     };
 }

@@ -312,6 +312,7 @@ Not code. Claude prepares and the owner does each item. Tick each one when the o
   - Set `indehome.wireguard.vpsPublicKey` in `hosts/indehome/default.nix` to that key, then build. Expected: the toplevel builds.
 - [ ] **Step 3: Google Drive.**
   - The owner creates a Google Cloud OAuth client (desktop app, Drive API on).
+  - The owner sets the OAuth consent screen's publishing status to **In production** (the `drive.file` scope needs no Google verification). A client left in "Testing" gets tokens that expire after 7 days, and the nightly backup would silently stop.
   - The owner runs `rclone authorize "drive" <client_id> <client_secret>` on the desktop and signs in in the browser.
   - The client ID, client secret and token go into `secrets.yml`, and into Bitwarden too.
 - [ ] **Step 4: Router and BIOS.**
@@ -321,6 +322,7 @@ Not code. Claude prepares and the owner does each item. Tick each one when the o
   - Run `scripts/secrets.sh init`, then `scripts/secrets.sh edit` to fill all nine values.
   - Generate `restic_password` (32+ random characters) and store it in Bitwarden as well.
   - Run `scripts/check-public.sh`. Expected: it passes.
+  - Run `scripts/preflight.sh` and type the login password from Bitwarden. Expected: it reports that `secrets.yml` is complete, the hash matches, and the laptop can decrypt it. **Do not start Task 10 until it passes:** the first `nixos-rebuild test` rewrites the login password on every generation, and booting an older entry does not bring the old password back.
 - [ ] **Step 6:** Commit and push the VPS public key: `feat: VPS WireGuard peer`.
 
 ### Task 10: The session at the laptop (owner present, one sitting)
@@ -337,7 +339,7 @@ The owner is at the laptop with its screen on. GNOME is still running at the sta
   - both screens are dark;
   - `cat /sys/class/power_supply/BAT0/charge_control_end_threshold` prints `80`.
 
-  If SSH is lost, the owner holds the power button and boots the previous entry. Fix, then try again.
+  If SSH is lost, the owner holds the power button and boots the previous entry. Fix, then try again. If key SSH works but `sudo` doesn't (password not set because `secrets.yml` couldn't be read), fix `secrets.yml` and push any commit: comin's next switch runs sops again, with no sudo needed.
 - [ ] **Step 2: Make it the default.** Run the same command with `switch`.
 
   Expected:
@@ -349,7 +351,8 @@ The owner is at the laptop with its screen on. GNOME is still running at the sta
   Expected:
   - comin applies it within its poll interval, and the laptop drops off the network;
   - within about 7 minutes (5 min grace + timer) the guard switches back, and the laptop is reachable again;
-  - `journalctl -u connectivity-guard` shows "rolling back".
+  - `journalctl -u connectivity-guard` shows "rolling back";
+  - `bootctl list` shows the rolled-back generation as the default entry.
 
   Then push the revert. Expected: comin applies the revert, and `/var/lib/connectivity-guard/good` points to the new generation. Also check that comin did not re-apply the broken commit in between. If it did, record that in the spec and add a "skip commit" marker to the guard before going on.
 - [ ] **Step 4: BIOS.** The owner sets "power on when AC returns" if the BIOS has it, then closes the lid. Expected: the laptop stays reachable 2 minutes later.
@@ -361,5 +364,5 @@ The owner is at the laptop with its screen on. GNOME is still running at the sta
 
 - [ ] **Step 1:** Run `sudo systemctl start restic-backups-drive.service` on the laptop. Expected: it exits successfully, and `restic snapshots` (through the same unit's environment) lists one snapshot containing `/home/home/data/secrets.yml` and `/var/lib/comin`.
 - [ ] **Step 2:** Restore `/home/home/data/notes.md` to `/tmp/restore-test`. Expected: `cmp` with the original succeeds. Then delete `/tmp/restore-test`.
-- [ ] **Step 3:** Check the timers: `systemctl list-timers` shows `restic-backups-drive` (next 03:xx), `restic-check-drive` (monthly) and `connectivity-guard`.
+- [ ] **Step 3:** In Google Cloud, the OAuth consent screen says "In production". Check the timers: `systemctl list-timers` shows `restic-backups-drive` (next 03:xx), `restic-check-drive` (monthly) and `connectivity-guard`.
 - [ ] **Step 4:** Update the spec: status changes to "phase 1 built", and add any facts learned (for example comin's behaviour after a rollback). Run `check-public.sh`, then commit and push: `docs: phase 1 built`.

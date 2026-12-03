@@ -16,20 +16,24 @@ in
       ips = [ "10.77.0.2/24" ];
       privateKeyFile = config.sops.secrets.wg_private_key.path;
       peers = [{
+        name = "vps"; # unit: wireguard-wg0-peer-vps.service
         publicKey = cfg.vpsPublicKey;
         allowedIPs = [ "10.77.0.1/32" ];
         persistentKeepalive = 25;
       }];
     };
 
+    # An edited endpoint in secrets.yml takes effect at the next switch.
+    sops.secrets.wg_endpoint.restartUnits = [ "wg-endpoint.service" ];
+
     systemd.services.wg-endpoint = {
       description = "Point wg0 at the VPS (address from secrets.yml)";
-      after = [ "wireguard-wg0.service" "network-online.target" ];
+      after = [ "wireguard-wg0.service" "wireguard-wg0-peer-vps.service" "network-online.target" ];
       wants = [ "network-online.target" ];
       requires = [ "wireguard-wg0.service" ];
-      # Re-run whenever wg0 is (re)created, which forgets the endpoint.
-      partOf = [ "wireguard-wg0.service" ];
-      wantedBy = [ "multi-user.target" "wireguard-wg0.service" ];
+      # Re-run whenever wg0 or the peer is (re)created: both forget the endpoint.
+      partOf = [ "wireguard-wg0.service" "wireguard-wg0-peer-vps.service" ];
+      wantedBy = [ "multi-user.target" "wireguard-wg0.service" "wireguard-wg0-peer-vps.service" ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
