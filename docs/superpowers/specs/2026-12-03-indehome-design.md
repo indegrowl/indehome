@@ -1,6 +1,6 @@
 # indehome design
 
-Date: 2026-12-03 · Status: phase 1 approved by the owner (2026-12-03), proposals included; nothing built
+Date: 2026-12-03 · Status: phase 1 built (2026-12-03); see "Built: what was learned" at the end of phase 1
 
 Items marked **(owner)** were decided by the owner. Items marked **(proposal)** or **(Claude's call)** are Claude's suggestions; the owner approved them with the rest of phase 1 on 2026-12-03.
 
@@ -132,6 +132,16 @@ Everything on the server belongs to one of five layers. **(owner: repo, secrets,
 - The laptop's SSH host key stays as it is; its private half is copied into Bitwarden once so a rebuilt laptop can reuse it.
 - Phase 1 values: the WireGuard private key, the login password hash, the restic password, the Drive (rclone) authorization, and the Wi-Fi network name and password. No GitHub key is needed: the repo is public, so the laptop pulls over HTTPS.
 - Considered and not chosen: encrypted secrets in the GitHub repo (owner: no secrets on GitHub in any form); a plain `.env` (unencrypted on disk and in backups); the laptop fetching from Bitwarden Secrets Manager (needs a token on disk anyway, breaks boot if Bitwarden is unreachable).
+
+### Built: what was learned (2026-12-03)
+
+- First deploy: `nixos-rebuild test`, then `switch`, from the desktop with the owner's sudo password. comin then applied the same commit itself; it keeps its own boot profile (`/nix/var/nix/profiles/system-profiles/comin`) next to the normal one. Both are fine; the guard rolls back through the normal one.
+- Rollback test: a pushed commit that disabled NetworkManager took the laptop offline about 30 seconds after the push; the guard rolled back about 6 minutes later and made the good build the boot default again. comin did not re-apply the broken commit; the next commit (the revert) deployed normally.
+- After any network outage comin kept reusing a dead connection to GitHub and stopped fetching until restarted. Fixed **(Claude's call)**: a NetworkManager hook restarts comin whenever the uplink comes back (not while a switch is running), and the guard restarts it after its own rollback.
+- After the Wi-Fi returns, the VPS tunnel recovers on its own within about 40 seconds.
+- The BIOS has no "power on when AC returns" option. **(owner)** If the battery ever runs flat, the owner turns the laptop on by hand.
+- The router does not answer IPv6 address (AAAA) DNS lookups; lookups wait for it to time out before using 1.1.1.1. Harmless for now.
+- First backup: 1.4 MiB, about 3 minutes; restoring a file from Drive gave an identical copy.
 
 ## Open questions
 
