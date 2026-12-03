@@ -4,7 +4,7 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$HOME/.config/sops/age"
-TTY=(); [[ -t 0 && -t 1 ]] && TTY=(-it)
+TTY=(-i); [[ -t 0 && -t 1 ]] && TTY=(-it)
 KVM=(); [[ -e /dev/kvm ]] && KVM=(--device /dev/kvm)
 exec podman run --rm "${TTY[@]}" "${KVM[@]}" \
   --network host \
