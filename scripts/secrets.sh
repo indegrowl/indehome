@@ -3,6 +3,7 @@
 #   scripts/secrets.sh init   create /home/home/data and an empty secrets.yml (from secrets.example.yml)
 #   scripts/secrets.sh edit   open it in sops (vim), save, and copy it back
 #   scripts/secrets.sh cat    print the decrypted values to stdout (for scripts; never redirect to a file)
+#   scripts/secrets.sh set NAME   set one value, read from stdin (e.g. from a password manager pipe)
 # Env: TARGET (default home@192.168.1.5)
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,6 +33,18 @@ case ${1:-} in
     scp -q "$TMP/secrets.yml" "$TARGET:$REMOTE.new"
     ssh "$TARGET" "chmod 0600 $REMOTE.new && mv $REMOTE.new $REMOTE"
     echo "Saved $REMOTE on $TARGET."
+    ;;
+  set)
+    name=${2:?usage: secrets.sh set NAME < value}
+    grep -qE "^$name:" "$REPO/secrets.example.yml" || { echo "unknown secret name: $name" >&2; exit 2; }
+    value=$(cat)
+    scp -q "$TARGET:$REMOTE" "$TMP/secrets.yml"
+    # sops set wants a JSON value: encode the text as a JSON string, passed through stdin.
+    printf '%s' "$value" | "$NIX" nix shell nixpkgs#sops nixpkgs#jq -c sh -c \
+      "jq -Rs . | sops --config /repo/.sops.yaml set --value-stdin /repo/$REL/secrets.yml '[\"$name\"]'"
+    scp -q "$TMP/secrets.yml" "$TARGET:$REMOTE.new"
+    ssh "$TARGET" "chmod 0600 $REMOTE.new && mv $REMOTE.new $REMOTE"
+    echo "Set $name in $REMOTE on $TARGET."
     ;;
   cat)
     scp -q "$TARGET:$REMOTE" "$TMP/secrets.yml"
