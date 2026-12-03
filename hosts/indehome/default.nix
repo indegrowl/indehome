@@ -11,7 +11,6 @@
     ../../modules/backup.nix
   ];
 
-  # Placeholder until the owner sets up the VPS side (plan Task 9, step 2).
-  # A wrong key builds fine but never completes a handshake.
-  indehome.wireguard.vpsPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+  # The VPS's WireGuard public key (public; from /etc/wireguard/vps.pub on the VPS).
+  indehome.wireguard.vpsPublicKey = "5ze1wN7NeREq//HxlIc1FeoiNtxoNcUJQZZFEPYWHFE=";
 }
