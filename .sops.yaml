@@ -1,0 +1,11 @@
+# Public age recipients for secrets.yml. Not secret.
+# secrets.yml itself is never in this repo: it lives at /home/home/data/secrets.yml on the laptop.
+keys:
+  - &owner age1mutk2eaxxphy2sec62lcfm72mwhx069gj74z8gp0yvxm0hg3u52sp8zlwq    # owner, private half in Bitwarden
+  - &indehome age1rx83d36aewe7z3sjhdq3qesrp6k9ttp5r4mr4hgfd7cdk9d5vaysp7pvn0 # laptop SSH host key (ssh-to-age)
+creation_rules:
+  - path_regex: secrets\.yml$
+    key_groups:
+      - age:
+          - *owner
+          - *indehome

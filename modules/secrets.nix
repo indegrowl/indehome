@@ -1,0 +1,28 @@
+# Secrets come from /home/home/data/secrets.yml on the laptop, never from this repo.
+# The laptop decrypts it with its own SSH host key.
+{ config, lib, inputs, ... }:
+let
+  names = [
+    "wifi_ssid"
+    "wifi_psk"
+    "wg_private_key"
+    "wg_endpoint"
+    "restic_password"
+    "rclone_client_id"
+    "rclone_client_secret"
+    "rclone_token"
+  ];
+in
+{
+  imports = [ inputs.sops-nix.nixosModules.sops ];
+
+  sops.defaultSopsFile = "/home/home/data/secrets.yml";
+  sops.validateSopsFiles = false;
+  sops.age.sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
+
+  sops.secrets = lib.genAttrs names (_: { })
+    // { home_password_hash.neededForUsers = true; };
+
+  users.mutableUsers = false;
+  users.users.home.hashedPasswordFile = config.sops.secrets.home_password_hash.path;
+}
