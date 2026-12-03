@@ -27,6 +27,12 @@
 
       checks.${system} = {
         ssh-firewall = import ./tests/ssh-firewall.nix { inherit pkgs inputs; };
+        connectivity-guard = pkgs.runCommand "connectivity-guard-tests"
+          { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.shellcheck ]; } ''
+            shellcheck ${./pkgs/connectivity-guard.sh}
+            bash ${./tests/connectivity-guard.sh} ${./pkgs/connectivity-guard.sh}
+            touch $out
+          '';
       };
     };
 }
