@@ -6,6 +6,7 @@
     ../../modules/secrets.nix
     ../../modules/network.nix
     ../../modules/wireguard.nix
+    ../../modules/laptop-server.nix
   ];
 
   # Placeholder until the owner sets up the VPS side (plan Task 9, step 2).
