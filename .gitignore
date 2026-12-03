@@ -1,0 +1,6 @@
+private/
+.env
+secrets.yml
+result
+result-*
+.superpowers/
