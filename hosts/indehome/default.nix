@@ -8,6 +8,7 @@
     ../../modules/wireguard.nix
     ../../modules/laptop-server.nix
     ../../modules/deploy.nix
+    ../../modules/backup.nix
   ];
 
   # Placeholder until the owner sets up the VPS side (plan Task 9, step 2).
