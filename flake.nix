@@ -25,6 +25,8 @@
         modules = [ ./hosts/indehome ];
       };
 
-      checks.${system} = { };
+      checks.${system} = {
+        ssh-firewall = import ./tests/ssh-firewall.nix { inherit pkgs inputs; };
+      };
     };
 }
