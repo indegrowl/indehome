@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pre-flight before the first switch (plan Task 10): the first `nixos-rebuild test` rewrites the
 # login password for good, so prove secrets.yml is complete and right first.
-#   - every name in secrets.example.yml has a value
+#   - every name in secrets.example.yml has a value (rclone_client_id/secret may be empty:
+#     then rclone uses its own Google app)
 #   - home_password_hash is a yescrypt hash of the password you type (the one in Bitwarden)
 #   - secrets.yml is encrypted for the laptop's own key, so it can decrypt it at boot
 # Prints names only, never values.
@@ -18,7 +19,9 @@ fail() { echo "FAIL: $*"; bad=1; }
 secrets=$(sh -c "$SECRETS_CMD") || { echo "FAIL: could not decrypt secrets.yml"; exit 1; }
 value() { printf '%s\n' "$secrets" | sed -nE "s/^$1:[[:space:]]*(.*)\$/\1/p" | sed -E "s/^[\"']//; s/[\"']\$//"; }
 
+optional=" rclone_client_id rclone_client_secret "
 for name in $(sed -nE 's/^([a-z_]+):.*/\1/p' secrets.example.yml); do
+  [[ $optional == *" $name "* ]] && continue
   [ -n "$(value "$name")" ] || fail "$name is empty"
 done
 

@@ -35,4 +35,10 @@ check laptop_cannot_decrypt_fails '[ $rc -ne 0 ] && grep -qi laptop <<<"$out"'
 
 check never_prints_the_password '! grep -qF "$PW" <<<"$out"'
 
+# rclone's own OAuth app (owner's choice for now): client id and secret left empty.
+noclient() { full "$1" | sed -E 's/^(rclone_client_(id|secret)):.*/\1: ""/'; }
+export -f noclient
+out=$(SECRETS_CMD="noclient '$HASH'" SECRETS_FILE_CMD="printf '%s' 'recipient: $LAPTOP_AGE'" PREFLIGHT_PASSWORD="$PW" scripts/preflight.sh 2>&1); rc=$?
+check empty_rclone_client_means_rclone_default '[ $rc -eq 0 ]'
+
 echo "$fails failed"; [ $fails -eq 0 ]

@@ -311,10 +311,9 @@ Not code. Claude prepares and the owner does each item. Tick each one when the o
   - The owner follows `docs/vps-wireguard.md` on the VPS and reports the VPS public key.
   - Set `indehome.wireguard.vpsPublicKey` in `hosts/indehome/default.nix` to that key, then build. Expected: the toplevel builds.
 - [ ] **Step 3: Google Drive.**
-  - The owner creates a Google Cloud OAuth client (desktop app, Drive API on).
-  - The owner sets the OAuth consent screen's publishing status to **In production** (the `drive.file` scope needs no Google verification). A client left in "Testing" gets tokens that expire after 7 days, and the nightly backup would silently stop.
-  - The owner runs `rclone authorize "drive" <client_id> <client_secret>` on the desktop and signs in in the browser.
-  - The client ID, client secret and token go into `secrets.yml`, and into Bitwarden too.
+  - **For now rclone's own Google app is used (owner, 2026-12-03):** the owner runs `rclone authorize "drive" <base64 of {"scope":"drive.file"}>` on the desktop and signs in in the browser. `rclone_client_id` and `rclone_client_secret` stay empty.
+  - The token goes into `secrets.yml`, and into Bitwarden too.
+  - Later, when switching to the owner's own client: create a Google Cloud OAuth client (desktop app, Drive API on), set its consent screen to **In production** (tokens from a "Testing" client expire after 7 days), authorize again with `<client_id> <client_secret>`, and put all three values in `secrets.yml`.
 - [ ] **Step 4: Router and BIOS.**
   - The owner makes a DHCP reservation of `192.168.1.5` for the laptop's `wlo1` MAC address.
   - The owner checks the BIOS for "restore on AC power loss". The BIOS step is done during the session.
@@ -364,5 +363,5 @@ The owner is at the laptop with its screen on. GNOME is still running at the sta
 
 - [ ] **Step 1:** Run `sudo systemctl start restic-backups-drive.service` on the laptop. Expected: it exits successfully, and `restic snapshots` (through the same unit's environment) lists one snapshot containing `/home/home/data/secrets.yml` and `/var/lib/comin`.
 - [ ] **Step 2:** Restore `/home/home/data/notes.md` to `/tmp/restore-test`. Expected: `cmp` with the original succeeds. Then delete `/tmp/restore-test`.
-- [ ] **Step 3:** In Google Cloud, the OAuth consent screen says "In production". Check the timers: `systemctl list-timers` shows `restic-backups-drive` (next 03:xx), `restic-check-drive` (monthly) and `connectivity-guard`.
+- [ ] **Step 3:** Check the timers: `systemctl list-timers` shows `restic-backups-drive` (next 03:xx), `restic-check-drive` (monthly) and `connectivity-guard`.
 - [ ] **Step 4:** Update the spec: status changes to "phase 1 built", and add any facts learned (for example comin's behaviour after a rollback). Run `check-public.sh`, then commit and push: `docs: phase 1 built`.
