@@ -49,6 +49,12 @@
             shellcheck ${./pkgs/matrix-accounts.sh}
             touch $out
           '';
+        vps-matrix-setup = pkgs.runCommand "vps-matrix-setup-tests"
+          { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.gawk pkgs.caddy pkgs.shellcheck ]; } ''
+            shellcheck ${./scripts/vps-matrix-setup.sh}
+            bash ${./tests/vps-matrix-setup.sh} ${./scripts/vps-matrix-setup.sh}
+            touch $out
+          '';
         qbt-password-hash = pkgs.runCommand "qbt-password-hash-tests"
           { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
             bash ${./tests/qbt-password-hash.sh} ${./scripts/qbt-password-hash.py}
