@@ -223,6 +223,7 @@ in
             echo "no clean-shutdown marker: the last stop was unclean (or this is the first boot)"
           fi
           rm -f ${w}/clean-shutdown
+          sync  # durable before Postgres starts (a crash must not bring the marker back)
         '';
         ExecStop = pkgs.writeShellScript "matrix-build-clean-shutdown" ''
           if systemctl is-active --quiet postgresql.service; then
