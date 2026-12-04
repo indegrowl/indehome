@@ -49,6 +49,15 @@ chk indehome.matrix.synapseRuntimeConfig '"/run/secrets/rendered/synapse-runtime
 chk indehome.matrix.masRuntimeConfig '"/run/secrets/rendered/mas-runtime.yaml"'
 chk indehome.matrix.masSigningKeyFile '"/run/secrets/mas_signing_key"'
 chk indehome.matrix.accounts '{"indegrowl":"/run/secrets/matrix_password_indegrowl","lunastixx":"/run/secrets/matrix_password_lunastixx"}'
+# The server name is the host Synapse runs on: Synapse's public URL is the name itself, MAS is
+# account.<name>, and MAS's homeserver is the name.
+P=$(nix eval --raw "$c.sops.placeholder.matrix_domain" 2>/dev/null)
+# tpl <template> <label> <line>: the rendered template has exactly this line.
+tpl() { v=$(nix eval --raw "$c.sops.templates.\"$1\".content" 2>/dev/null); if [ -n "$P" ] && printf '%s\n' "$v" | grep -qxF -- "$3"; then echo "ok   $1 $2"; else echo "FAIL $1 $2"; r=1; fi; }
+tpl synapse-runtime.yaml 'server_name is the name' "server_name: \"$P\""
+tpl synapse-runtime.yaml 'public_baseurl is https://<name>/' "public_baseurl: \"https://$P/\""
+tpl mas-runtime.yaml 'public_base is https://account.<name>/' "  public_base: \"https://account.$P/\""
+tpl mas-runtime.yaml 'homeserver is the name' "  homeserver: \"$P\""
 has sops.secrets.matrix_domain.restartUnits matrix-synapse.service
 has sops.secrets.matrix_domain.restartUnits matrix-authentication-service.service
 has sops.secrets.matrix_mas_secret.restartUnits matrix-synapse.service

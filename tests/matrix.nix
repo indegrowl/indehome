@@ -1,6 +1,6 @@
 # VM test: Matrix end to end. `laptop` runs Postgres, Synapse, MAS and the accounts unit with the
 # repo's modules; its runtime config (normally rendered by sops) is test files for the stand-in
-# domain home.test. `vps` is the other end of the WireGuard tunnel and runs Caddy with the
+# server name matrix.home.test. `vps` is the other end of the WireGuard tunnel and runs Caddy with the
 # Caddyfile from scripts/vps-matrix-setup.sh (plus local certificates); it is the client, so
 # every request goes through Caddy and the tunnel as it would from a phone. `lan` sits next to the
 # laptop on the home network and must not reach Synapse or MAS.
@@ -10,7 +10,7 @@ let
   laptopKey = keys.peer0;
   vpsKey = keys.peer1;
 
-  domain = "home.test";
+  server = "matrix.home.test"; # the server name: the host Synapse runs on
   masSecret = "test-mas-shared-secret";
   passwords = {
     indegrowl = "indegrowl-first-password";
@@ -23,8 +23,8 @@ let
 
   # The same keys as the sops templates in modules/matrix.nix.
   synapseRuntime = pkgs.writeText "synapse-runtime.yaml" ''
-    server_name: "${domain}"
-    public_baseurl: "https://matrix.${domain}/"
+    server_name: "${server}"
+    public_baseurl: "https://${server}/"
     matrix_authentication_service:
       enabled: true
       endpoint: "http://127.0.0.1:8090/"
@@ -32,16 +32,16 @@ let
   '';
   masRuntime = pkgs.writeText "mas-runtime.yaml" ''
     http:
-      public_base: "https://account.${domain}/"
+      public_base: "https://account.${server}/"
     matrix:
-      homeserver: "${domain}"
+      homeserver: "${server}"
       secret: "${masSecret}"
     secrets:
       encryption: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   '';
 
   caddyfile = pkgs.runCommand "Caddyfile" { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.gawk ]; } ''
-    { printf '{\n\tlocal_certs\n}\n\n'; bash ${../scripts/vps-matrix-setup.sh} caddyfile ${domain}; } > $out
+    { printf '{\n\tlocal_certs\n}\n\n'; bash ${../scripts/vps-matrix-setup.sh} caddyfile ${server}; } > $out
   '';
 
   # mas-cli as the admin would run it: MAS's own user (peer auth to its database) and the same
@@ -114,7 +114,7 @@ pkgs.testers.runNixOSTest {
       };
       networking.firewall.allowedUDPPorts = [ 51820 ];
       # Clients on the VPS reach its own Caddy for every name.
-      networking.hosts."127.0.0.1" = [ domain "matrix.${domain}" "account.${domain}" ];
+      networking.hosts."127.0.0.1" = [ server "account.${server}" ];
       services.caddy = {
         enable = true;
         configFile = caddyfile;
@@ -135,7 +135,7 @@ pkgs.testers.runNixOSTest {
     from datetime import timedelta
     from urllib.parse import quote
 
-    domain = "${domain}"
+    server = "${server}"
     pw = json.loads('${builtins.toJSON passwords}')
     ca = None
 
@@ -154,7 +154,7 @@ pkgs.testers.runNixOSTest {
             return code, raw
 
     def login(user, password):
-        return req("POST", f"https://matrix.{domain}/_matrix/client/v3/login", {
+        return req("POST", f"https://{server}/_matrix/client/v3/login", {
             "type": "m.login.password",
             "identifier": {"type": "m.id.user", "user": user},
             "password": password,
@@ -163,12 +163,12 @@ pkgs.testers.runNixOSTest {
     def token(user, password):
         code, body = login(user, password)
         assert code == 200 and "access_token" in body, f"login {user}: {code} {body}"
-        code, me = req("GET", f"https://matrix.{domain}/_matrix/client/v3/account/whoami", token=body["access_token"])
-        assert code == 200 and me["user_id"] == f"@{user}:{domain}", f"whoami {user}: {code} {me}"
+        code, me = req("GET", f"https://{server}/_matrix/client/v3/account/whoami", token=body["access_token"])
+        assert code == 200 and me["user_id"] == f"@{user}:{server}", f"whoami {user}: {code} {me}"
         return body["access_token"]
 
     def messages(tok, room):
-        code, body = req("GET", f"https://matrix.{domain}/_matrix/client/v3/rooms/{quote(room, safe="")}/messages?dir=b&limit=50", token=tok)
+        code, body = req("GET", f"https://{server}/_matrix/client/v3/rooms/{quote(room, safe="")}/messages?dir=b&limit=50", token=tok)
         assert code == 200, f"messages: {code} {body}"
         return [e["content"].get("body") for e in body["chunk"] if e["type"] == "m.room.message"]
 
@@ -176,7 +176,7 @@ pkgs.testers.runNixOSTest {
         laptop.wait_for_unit("matrix-synapse.service")
         laptop.wait_for_unit("matrix-authentication-service.service")
         laptop.wait_until_succeeds("curl -fsS http://127.0.0.1:8091/health")
-        vps.wait_until_succeeds(f"curl -fsS --max-time 5 --cacert {ca} https://matrix.{domain}/_matrix/client/versions", timeout=timedelta(seconds=60))
+        vps.wait_until_succeeds(f"curl -fsS --max-time 5 --cacert {ca} https://{server}/_matrix/client/versions", timeout=timedelta(seconds=60))
 
     start_all()
 
@@ -199,57 +199,57 @@ pkgs.testers.runNixOSTest {
         tok_i = token("indegrowl", pw["indegrowl"])
         tok_l = token("lunastixx", pw["lunastixx"])
         # MAS merged its runtime file over the store config: it serves the real public base.
-        code, oidc = req("GET", f"https://account.{domain}/.well-known/openid-configuration")
-        assert code == 200 and oidc["issuer"] == f"https://account.{domain}/", f"{code} {oidc}"
+        code, oidc = req("GET", f"https://account.{server}/.well-known/openid-configuration")
+        assert code == 200 and oidc["issuer"] == f"https://account.{server}/", f"{code} {oidc}"
         # The logins went to MAS (its compatibility layer), not to Synapse.
         n = laptop.succeed("runuser -u postgres -- psql -tA -d matrix-authentication-service -c 'SELECT count(*) FROM compat_sessions'").strip()
         assert int(n) >= 2, f"compat sessions in MAS: {n}"
 
     with subtest("message_round_trip"):
-        code, body = req("POST", f"https://matrix.{domain}/_matrix/client/v3/createRoom",
-                         {"preset": "private_chat", "name": "test room", "invite": [f"@lunastixx:{domain}"]}, tok_i)
+        code, body = req("POST", f"https://{server}/_matrix/client/v3/createRoom",
+                         {"preset": "private_chat", "name": "test room", "invite": [f"@lunastixx:{server}"]}, tok_i)
         assert code == 200, f"createRoom: {code} {body}"
         room = body["room_id"]  # room version 12: a hash, no server name in it
-        code, state = req("GET", f"https://matrix.{domain}/_matrix/client/v3/rooms/{quote(room, safe="")}/state", token=tok_i)
+        code, state = req("GET", f"https://{server}/_matrix/client/v3/rooms/{quote(room, safe="")}/state", token=tok_i)
         assert code == 200, f"state: {code} {state}"
         assert not [e for e in state if e["type"] == "m.room.encryption"], "the room is encrypted"
-        code, body = req("POST", f"https://matrix.{domain}/_matrix/client/v3/join/{quote(room, safe="")}", {}, tok_l)
+        code, body = req("POST", f"https://{server}/_matrix/client/v3/join/{quote(room, safe="")}", {}, tok_l)
         assert code == 200, f"join: {code} {body}"
-        code, body = req("PUT", f"https://matrix.{domain}/_matrix/client/v3/rooms/{quote(room, safe="")}/send/m.room.message/t1",
+        code, body = req("PUT", f"https://{server}/_matrix/client/v3/rooms/{quote(room, safe="")}/send/m.room.message/t1",
                          {"msgtype": "m.text", "body": "hello from indegrowl"}, tok_i)
         assert code == 200, f"send: {code} {body}"
         assert "hello from indegrowl" in messages(tok_l, room)
-        code, body = req("PUT", f"https://matrix.{domain}/_matrix/client/v3/rooms/{quote(room, safe="")}/send/m.room.message/t2",
+        code, body = req("PUT", f"https://{server}/_matrix/client/v3/rooms/{quote(room, safe="")}/send/m.room.message/t2",
                          {"msgtype": "m.text", "body": "hello back from lunastixx"}, tok_l)
         assert code == 200, f"send: {code} {body}"
         assert "hello back from lunastixx" in messages(tok_i, room)
 
     with subtest("sliding_sync_advertised"):
-        code, body = req("GET", f"https://matrix.{domain}/_matrix/client/versions")
+        code, body = req("GET", f"https://{server}/_matrix/client/versions")
         assert code == 200 and body["unstable_features"].get("org.matrix.simplified_msc3575") is True, f"{code} {body}"
 
     with subtest("signup_refused"):
-        code, body = req("POST", f"https://matrix.{domain}/_matrix/client/v3/register",
+        code, body = req("POST", f"https://{server}/_matrix/client/v3/register",
                          {"username": "intruder", "password": "intruder-password-1", "auth": {"type": "m.login.dummy"}})
         assert code != 200, f"register: {code} {body}"
-        code, body = req("GET", f"https://account.{domain}/register")
+        code, body = req("GET", f"https://account.{server}/register")
         assert code != 200, f"MAS /register: {code}"  # 303 to the login page
         code, _ = login("intruder", "intruder-password-1")
         assert code == 403, f"intruder login: {code}"
 
     with subtest("well_known"):
-        out = vps.succeed(f"curl -sS -i --cacert {ca} https://{domain}/.well-known/matrix/client")
+        out = vps.succeed(f"curl -sS -i --cacert {ca} https://{server}/.well-known/matrix/client")
         print(out)
         head, _, payload = out.replace("\r", "").partition("\n\n")
         assert head.startswith("HTTP/2 200"), head
         assert "access-control-allow-origin: *" in head.lower(), head
-        assert json.loads(payload) == {"m.homeserver": {"base_url": f"https://matrix.{domain}"}}, payload
-        code, _ = req("GET", f"https://{domain}/.well-known/matrix/server")
+        assert json.loads(payload) == {"m.homeserver": {"base_url": f"https://{server}"}}, payload
+        code, _ = req("GET", f"https://{server}/.well-known/matrix/server")
         assert code == 404, code
 
     with subtest("not_exposed"):
         for path in ["/_synapse/admin/v1/server_version", "/_matrix/federation/v1/version"]:
-            code, body = req("GET", f"https://matrix.{domain}{path}")
+            code, body = req("GET", f"https://{server}{path}")
             assert code == 404, f"{path} through Caddy: {code} {body}"
         laptop.succeed("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8008/_matrix/federation/v1/version | grep -qx 404")
         vps.succeed("curl -s -o /dev/null -w '%{http_code}' http://10.77.0.2:8008/_matrix/federation/v1/version | grep -qx 404")
@@ -313,14 +313,14 @@ pkgs.testers.runNixOSTest {
         print(laptop.succeed("journalctl -b -u matrix-synapse.service | tail -n 30"))
         laptop.succeed("journalctl -b -u matrix-synapse.service | grep -q \"FileNotFoundError: .*'/etc/matrix-test/synapse-runtime.yaml'\"")
         laptop.fail("journalctl -b -u matrix-synapse.service | grep -q unset.invalid")
-        laptop.succeed("journalctl -b -u matrix-synapse.service | grep -q 'Server hostname: ${domain}'")
+        laptop.succeed("journalctl -b -u matrix-synapse.service | grep -q 'Server hostname: ${server}'")
         laptop.succeed("systemctl stop matrix-synapse.service; systemctl reset-failed matrix-synapse.service")
         laptop.succeed("mv /etc/matrix-test/synapse-runtime.yaml.away /etc/matrix-test/synapse-runtime.yaml")
         laptop.succeed("systemctl restart matrix-synapse.service")
         wait_matrix_up()
         token("indegrowl", pw["indegrowl"])
         # Nothing persisted carries the stand-in name: Synapse's and MAS's databases and data.
-        laptop.succeed("runuser -u postgres -- psql -tA -d matrix-synapse -c 'SELECT name FROM users ORDER BY name' | grep -qx '@indegrowl:${domain}'")
+        laptop.succeed("runuser -u postgres -- psql -tA -d matrix-synapse -c 'SELECT name FROM users ORDER BY name' | grep -qx '@indegrowl:${server}'")
         for db in ["matrix-synapse", "matrix-authentication-service"]:
             laptop.fail(f"runuser -u postgres -- pg_dump {db} | grep -q unset.invalid")
         laptop.fail("grep -rq unset.invalid /var/lib/matrix-synapse")

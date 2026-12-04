@@ -3,26 +3,28 @@
 The VPS runs Arch Linux, plus Tailscale and your own projects. `scripts/vps-matrix-setup.sh` puts Caddy in front of
 Synapse and MAS (which live on the laptop, reached over the WireGuard tunnel), adds a firewall table of its own, and adds
 fail2ban for SSH. It touches nothing else, and it stops before changing anything if something other than Caddy
-already listens on port 80 or 443. Your own `/etc/caddy/Caddyfile` is never replaced: our three sites go in a file of
+already listens on port 80 or 443. Your own `/etc/caddy/Caddyfile` is never replaced: our two sites go in a file of
 their own, `/etc/caddy/conf.d/indehome-matrix.caddy`, which the main Caddyfile imports (Arch's stock one ends with
 `import /etc/caddy/conf.d/*`).
-`<domain>` is the Matrix domain. It is kept in `secrets.yml` as `matrix_domain` and never written in this repo.
+`<server-name>` is the Matrix server name: the host Synapse runs on, `matrix.<domain>`, and the part after the colon
+in every Matrix ID (`@indegrowl:<server-name>`), so it is permanent. It is kept in `secrets.yml` as `matrix_domain` and
+never written in this repo. The bare `<domain>` carries nothing for Matrix.
 
 | Name | Serves |
 |---|---|
-| `matrix.<domain>` | Synapse (`10.77.0.2:8008`); the login, logout and refresh paths go to MAS |
-| `account.<domain>` | MAS (`10.77.0.2:8090`) |
-| `<domain>` | only `/.well-known/matrix/client`, which points clients at `matrix.<domain>` |
+| `<server-name>` | Synapse (`10.77.0.2:8008`); the login, logout and refresh paths go to MAS; `/.well-known/matrix/client`, which points clients at `https://<server-name>` |
+| `account.<server-name>` | MAS (`10.77.0.2:8090`) |
 
 There is no federation, so there is no port 8448 and no `/.well-known/matrix/server`.
 
 ## 1. DNS records
 
-At your DNS provider, add three `A` records, all pointing at the VPS's public IP:
+At your DNS provider, add two `A` records, both pointing at the VPS's public IP:
 
-- `<domain>`
-- `matrix.<domain>`
-- `account.<domain>`
+- `<server-name>`
+- `account.<server-name>`
+
+Nothing for the bare `<domain>`: Matrix does not use it.
 
 Caddy gets its certificates by itself once these resolve and ports 80 and 443 are reachable.
 
@@ -36,8 +38,8 @@ If the provider's web panel has a firewall for this server, allow **TCP 80 and 4
 From the desktop, in the repo:
 
 ```sh
-D=$(scripts/secrets.sh cat | sed -n 's/^matrix_domain: *//p' | sed "s/^[\"']//; s/[\"'] *$//")
-ssh root@srv1996183 "bash -s -- apply '$D'" < scripts/vps-matrix-setup.sh
+N=$(scripts/secrets.sh cat | sed -n 's/^matrix_domain: *//p' | sed "s/^[\"']//; s/[\"'] *$//")
+ssh root@srv1996183 "bash -s -- apply '$N'" < scripts/vps-matrix-setup.sh
 ```
 
 It is safe to run again. It does this, in order:
@@ -67,7 +69,7 @@ It prints what it found. If it is the Caddyfile, add the line it prints (`import
 then rerun with:
 
 ```sh
-ssh root@srv1996183 "EXTRA_TCP='8443' EXTRA_UDP='' ALLOW_DOCKER=1 bash -s -- apply '$D'" < scripts/vps-matrix-setup.sh
+ssh root@srv1996183 "EXTRA_TCP='8443' EXTRA_UDP='' ALLOW_DOCKER=1 bash -s -- apply '$N'" < scripts/vps-matrix-setup.sh
 ```
 
 - `EXTRA_TCP` / `EXTRA_UDP`: space-separated ports the survey accepts and the firewall allows.
@@ -81,11 +83,11 @@ SSH password login stays on. fail2ban is what limits guessing.
 
 ```sh
 ssh root@srv1996183 'ss -ltnp | grep -E ":(80|443) "; nft list table inet indehome; fail2ban-client status sshd; tailscale status | head -3'
-curl -s https://<domain>/.well-known/matrix/client       # {"m.homeserver":{"base_url":"https://matrix.<domain>"}}
-curl -sI https://account.<domain>/ | head -1             # answers once MAS is running on the laptop
+curl -s https://<server-name>/.well-known/matrix/client   # {"m.homeserver":{"base_url":"https://<server-name>"}}
+curl -sI https://account.<server-name>/ | head -1         # answers once MAS is running on the laptop
 ```
 
-`502` from `matrix.<domain>` or `account.<domain>` just means the laptop's Synapse or MAS is not up yet.
+`502` from `<server-name>` or `account.<server-name>` just means the laptop's Synapse or MAS is not up yet.
 
 ## 5. Undo
 

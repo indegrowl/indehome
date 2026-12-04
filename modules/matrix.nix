@@ -1,12 +1,14 @@
 # Matrix chat server: Synapse (the homeserver) and Matrix Authentication Service (MAS, logins).
-# Public only through the VPS: its Caddy proxies matrix.<domain> to Synapse on 8008 and
-# account.<domain> to MAS on 8090 through the WireGuard tunnel. Both listen on 0.0.0.0, but the
-# firewall lets in only 10.77.0.1 arriving on wg0, so a tunnel restart never breaks a listener.
-# MAS's health check (8091) is on 127.0.0.1 only. No federation, no open sign-up: the two declared
-# accounts below are the only ones, created once (matrix-accounts.service, never reset). That unit
-# runs from a timer, never from a switch, so a deploy never waits on MAS being healthy.
+# Public only through the VPS: its Caddy proxies the server name (the host Synapse runs on,
+# matrix.<domain>) to Synapse on 8008 and account.<server name> to MAS on 8090 through the
+# WireGuard tunnel. Both listen on 0.0.0.0, but the firewall lets in only 10.77.0.1 arriving
+# on wg0, so a tunnel restart never breaks a listener. MAS's health check (8091) is on 127.0.0.1
+# only. No federation, no open sign-up: the two declared accounts below are the only ones,
+# created once (matrix-accounts.service, never reset). That unit runs from a timer, never from a
+# switch, so a deploy never waits on MAS being healthy.
 #
-# The domain is never in this repo or the Nix store: it is `matrix_domain` in secrets.yml, and
+# The server name is never in this repo or the Nix store: it is `matrix_domain` in secrets.yml
+# (the full host, e.g. matrix.<domain>; the bare domain carries nothing for Matrix), and
 # sops renders it with the shared secrets into runtime files (indehome.matrix.*RuntimeConfig)
 # that are loaded after the store config and override it. So the store's `server_name` is a
 # stand-in (unset.invalid). A wrong server_name is permanent (it is in every Matrix ID), so
@@ -153,7 +155,7 @@ in
       mode = "0400";
       content = ''
         server_name: "${ph.matrix_domain}"
-        public_baseurl: "https://matrix.${ph.matrix_domain}/"
+        public_baseurl: "https://${ph.matrix_domain}/"
         matrix_authentication_service:
           enabled: true
           endpoint: "http://127.0.0.1:8090/"

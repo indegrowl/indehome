@@ -53,7 +53,7 @@ rm -rf "$R"
 
 ## 5. Check
 
-- In Element X (or at `https://account.<domain>/`), log in as each user. A password changed after the snapshot is back
+- In Element X (or at `https://account.<server-name>/`), log in as each user. A password changed after the snapshot is back
   to the old one; `matrix-accounts` only creates missing users, it never resets passwords.
 - Open a room and check the older messages are there.
 - `journalctl -u matrix-synapse -u matrix-authentication-service --since -10min` shows no database errors.

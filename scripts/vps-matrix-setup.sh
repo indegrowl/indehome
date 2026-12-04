@@ -3,10 +3,10 @@
 # table of our own, and fail2ban. Run as root on the VPS (Arch Linux).
 # Safe to run again. See docs/vps-matrix.md.
 #
-#   vps-matrix-setup.sh caddyfile DOMAIN   print our Caddy site blocks (no global options block)
-#   vps-matrix-setup.sh apply DOMAIN       do everything
-#   vps-matrix-setup.sh survey DOMAIN      only the read-only checks that apply starts with
-#   vps-matrix-setup.sh nftrules DOMAIN    print the firewall table
+#   vps-matrix-setup.sh caddyfile NAME     print our Caddy site blocks (no global options block)
+#   vps-matrix-setup.sh apply NAME         do everything
+#   vps-matrix-setup.sh survey NAME        only the read-only checks that apply starts with
+#   vps-matrix-setup.sh nftrules NAME      print the firewall table
 #
 # Escape hatches, once you have decided what to do about what the survey found:
 #   EXTRA_TCP / EXTRA_UDP   space-separated ports to allow (survey and firewall)
@@ -16,7 +16,8 @@
 # /etc/caddy/conf.d/indehome-matrix.caddy, which the main file must import (Arch's stock
 # Caddyfile ends with `import /etc/caddy/conf.d/*`); the script stops if it does not.
 #
-# The domain is never written in the repo: pass it on the command line.
+# NAME is the Matrix server name (the host Synapse runs on, e.g. matrix.<domain>). It is never
+# written in the repo: pass it on the command line.
 # Test seams: SS (the `ss` command), DOCKER_CHECK (prints "active" when Docker runs),
 # CADDY (the `caddy` command) and ROOT (prefix for every file read or written).
 # Sourcing the script defines the functions without running anything.
@@ -36,11 +37,11 @@ MAS=$LAPTOP:8090
 
 usage() {
   cat >&2 <<EOF
-usage: $0 COMMAND DOMAIN
-  caddyfile DOMAIN   print our Caddy site blocks
-  apply DOMAIN       survey, then install and configure Caddy, the firewall table and fail2ban
-  survey DOMAIN      only the read-only checks that apply starts with
-  nftrules DOMAIN    print the firewall table
+usage: $0 COMMAND NAME
+  caddyfile NAME   print our Caddy site blocks
+  apply NAME       survey, then install and configure Caddy, the firewall table and fail2ban
+  survey NAME      only the read-only checks that apply starts with
+  nftrules NAME    print the firewall table
 EOF
   exit 2
 }
@@ -73,7 +74,7 @@ caddy_hook_check() {
   fi
 }
 
-# install_caddy_snippet DOMAIN: writes our site blocks to their own file and validates the
+# install_caddy_snippet NAME: writes our site blocks to their own file and validates the
 # whole config. On failure our file goes back to what it was (or away) and the script stops.
 # Returns 0 when it wrote, 1 when the file was already right.
 install_caddy_snippet() {
@@ -98,8 +99,15 @@ caddyfile() {
   # Quoted heredoc plus substitution, so Caddy's backticks are not run by the shell.
   # No global options block here: the VM test prepends its own.
   text=$(cat <<'CADDY'
-# Synapse (client API only, no federation) and the login paths that belong to MAS.
-matrix.@DOMAIN@ {
+# The server name itself: Synapse (client API only, no federation), the login paths that
+# belong to MAS, and the file that tells clients where Synapse is.
+@NAME@ {
+	# No federation, so there is deliberately no server delegation file.
+	handle /.well-known/matrix/client {
+		header Access-Control-Allow-Origin *
+		header Content-Type application/json
+		respond `{"m.homeserver":{"base_url":"https://@NAME@"}}` 200
+	}
 	# Element X logs in through these; they must reach MAS, so they are matched
 	# before the general /_matrix/* route.
 	@auth path_regexp ^/_matrix/client/[^/]+/(login|logout|refresh)
@@ -118,25 +126,12 @@ matrix.@DOMAIN@ {
 }
 
 # Matrix Authentication Service: the whole site.
-account.@DOMAIN@ {
+account.@NAME@ {
 	reverse_proxy @MAS@
-}
-
-# The bare domain only tells clients where Synapse is. No federation, so there is
-# deliberately no server delegation file.
-@DOMAIN@ {
-	handle /.well-known/matrix/client {
-		header Access-Control-Allow-Origin *
-		header Content-Type application/json
-		respond `{"m.homeserver":{"base_url":"https://matrix.@DOMAIN@"}}` 200
-	}
-	handle {
-		respond 404
-	}
 }
 CADDY
   )
-  text=${text//@DOMAIN@/$d}
+  text=${text//@NAME@/$d}
   text=${text//@SYNAPSE@/$SYNAPSE}
   text=${text//@MAS@/$MAS}
   printf '%s\n' "$text"
@@ -332,14 +327,14 @@ apply() {
   else echo "Changed:"; printf '  %s\n' "${changed[@]}"; fi
   echo
   echo "If your provider's web panel has a firewall for this server, allow TCP 80 and 443 inbound there."
-  echo "Set the DNS records (A for the domain, matrix and account) if you have not yet; see docs/vps-matrix.md."
+  echo "Set the DNS records (A for NAME and account.NAME) if you have not yet; see docs/vps-matrix.md."
 }
 
 main() {
   [ $# -eq 2 ] || usage
   [[ $EXTRA_TCP$EXTRA_UDP =~ ^[0-9\ ]*$ ]] || { echo "EXTRA_TCP / EXTRA_UDP take port numbers only." >&2; exit 2; }
   local cmd=$1 domain=$2
-  valid_domain "$domain" || { echo "Bad domain: '$domain'" >&2; exit 2; }
+  valid_domain "$domain" || { echo "Bad server name: '$domain'" >&2; exit 2; }
   case $cmd in
     caddyfile) caddyfile "$domain" ;;
     apply) apply "$domain" ;;
