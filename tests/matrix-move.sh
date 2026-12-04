@@ -13,12 +13,15 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 # tables' sizes (pg_table_size) and 9999 for anything else (e.g. pg_database_size).
 mkdir "$W/bin"
 stub() { printf '#!/usr/bin/env bash\necho "%s $*" >> "$LOG"\n%s\n' "$1" "${2:-}" > "$W/bin/$1"; chmod +x "$W/bin/$1"; }
-stub systemctl '[ "$1" = is-active ] && { [ "${SYNAPSE_ACTIVE:-0}" = 1 ]; exit; }; exit 0'
+# systemctl also notes whether the freeze's hold marker is there when Synapse is stopped or started.
+stub systemctl '[ "$1" = is-active ] && { [ "${SYNAPSE_ACTIVE:-0}" = 1 ]; exit; }
+[ -e "$MATRIX_MOVE_DIR/frozen" ] && echo "frozen-seen-by systemctl-$1" >> "$LOG"; exit 0'
 stub runuser 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
 stub pg_dump 'echo DATABASE-CONTENT-SECRET'
 stub psql 'case "$*" in *pg_table_size*) echo 4242 ;; *) echo 9999 ;; esac'
 stub pv 'f=""; for a; do f=$a; done; if [ -f "$f" ]; then cat "$f"; else cat; fi'
 stub pg_restore 'case " $* " in *" --list "*) exit 0 ;; esac; echo "pg_restore-stdin $(cat)" >> "$LOG"
+echo "pg_restore-env PGOPTIONS=${PGOPTIONS:-}" >> "$LOG"
 [ "${FAIL_RESTORE:-0}" = 1 ] && { echo "CONTEXT:  COPY event_json, line 7: CANARY-MESSAGE-TEXT" >&2; exit 1; }; exit 0'
 # These note whether the restoring marker (Synapse's start guard) is there when they run.
 seen='[ -e "$MATRIX_MOVE_DIR/restoring" ] && echo "restoring-seen-by $(basename "$0")" >> "$LOG"; true'
@@ -52,6 +55,10 @@ check snapshot_stops_and_dumps '[ $rc -eq 0 ] && [ "$stop" -gt 0 ] && [ "$dump" 
   && ! grep -q "systemctl start" $LOG'
 check snapshot_is_private '[ "$(stat -c %a $T/move)" = 700 ] && [ "$(stat -c %a $T/move/snapshot.dump)" = 600 ] && [ "$(stat -c %a $T/move/signing.key)" = 600 ]'
 check never_prints_database '! grep -q DATABASE-CONTENT <<<"$out"'
+# The freeze holds: the marker (the unit's second ConditionPathExists) is there before Synapse
+# stops and stays, so nothing (a reboot, a secret's restartUnits, a manual start) brings it back.
+check snapshot_holds_the_freeze '[ -e "$T/move/frozen" ] && grep -qx "frozen-seen-by systemctl-stop" $LOG'
+check frozen_is_private '[ "$(stat -c %a $T/move)" = 700 ]'
 
 setup nosnap
 out=$(bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
@@ -65,13 +72,22 @@ check apply_requires_synapse_stopped '[ $rc -ne 0 ] && ! grep -q dropdb $LOG'
 setup fail
 bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
 out=$(FAIL_RESTORE=1 bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
+check failed_apply_keeps_the_freeze '[ -e "$T/move/frozen" ]'
 check move_stops_on_restore_error '[ $rc -ne 0 ] && grep -qF "run '"'"'matrix-move rollback'"'"'" <<<"$out" \
   && ! grep -q "systemctl start" $LOG && ! grep -q "^rsync" $LOG'
 check failed_restore_keeps_synapse_guard '[ -e "$T/move/restoring" ] && grep -qx "restoring-seen-by dropdb" $LOG'
 check restore_errors_stay_private '! grep -q CANARY <<<"$out" && grep -qF "$T/move/restore.err" <<<"$out" \
   && grep -q CANARY "$T/move/restore.err" && [ "$(stat -c %a "$T/move/restore.err")" = 600 ]'
 FAIL_RESTORE=1 bash "$SCRIPT" rollback >/dev/null 2>&1
-check failed_rollback_keeps_synapse_guard '[ -e "$T/move/restoring" ] && [ "$(grep -c "systemctl start" $LOG)" = 0 ]'
+check failed_rollback_keeps_synapse_guard '[ -e "$T/move/restoring" ] && [ "$(grep -c "systemctl start" $LOG)" = 0 ] \
+  && [ -e "$T/move/frozen" ]'
+# thaw never starts Synapse over a half-restored database or a build.
+: > "$LOG"
+out=$(bash "$SCRIPT" thaw 2>&1); rc=$?
+check thaw_refuses_while_restoring '[ $rc -ne 0 ] && [ -e "$T/move/frozen" ] && ! grep -q "systemctl start" $LOG'
+out=$(bash "$SCRIPT" snapshot 2>&1); rc=$?
+check snapshot_refuses_while_restoring '[ $rc -ne 0 ] && grep -q restoring <<<"$out" \
+  && ! grep -q "systemctl stop" $LOG && ! grep -q "^pg_dump" $LOG'
 
 setup apply
 bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
@@ -80,6 +96,10 @@ check apply_restores_build '[ $rc -eq 0 ] && grep -qx "pg_restore-stdin BUILD-DU
   && [ $(at "dropdb") -lt $(at "createdb -O matrix-synapse matrix-synapse") ] \
   && [ $(at "rsync") -gt $(at "pg_restore-stdin") ] && [ $(at "chown -R matrix-synapse:matrix-synapse") -gt $(at "rsync") ] \
   && [ $(at "systemctl start matrix-synapse") -gt $(at "chown -R") ]'
+check apply_ends_the_freeze '[ ! -e "$T/move/frozen" ] && grep -q "^systemctl start matrix-synapse" $LOG \
+  && ! grep -qx "frozen-seen-by systemctl-start" $LOG'
+check restore_is_quiet_in_the_server_log 'grep -qx "pg_restore-env PGOPTIONS=-c log_min_messages=fatal -c log_min_error_statement=panic" $LOG'
+check dropdb_forces 'grep -qx "dropdb --force --if-exists matrix-synapse" $LOG'
 check apply_guards_synapse_until_media_done 'grep -qx "restoring-seen-by dropdb" $LOG && grep -qx "restoring-seen-by rsync" $LOG \
   && grep -qx "restoring-seen-by chown" $LOG && [ ! -e "$T/move/restoring" ]'
 check progress_goes_to_stderr '! grep -q RSYNC-PROGRESS <<<"$(bash "$SCRIPT" apply "$T/build" 2>/dev/null)"'
@@ -112,6 +132,19 @@ check rollback_restores_snapshot '[ $rc -eq 0 ] && [ $(at "systemctl stop matrix
   && [ $(at "systemctl start matrix-synapse") -gt $(at "pg_restore-stdin") ] && ! grep -q "^rsync" $LOG'
 check rollback_never_prints_database '! grep -q DATABASE-CONTENT <<<"$out"'
 check rollback_clears_synapse_guard 'grep -qx "restoring-seen-by dropdb" $LOG && [ ! -e "$T/move/restoring" ]'
+check rollback_ends_the_freeze '[ ! -e "$T/move/frozen" ] && ! grep -qx "frozen-seen-by systemctl-start" $LOG'
+
+# thaw: the way out of a freeze without a restore (the build was abandoned).
+setup thaw
+bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
+out=$(bash "$SCRIPT" thaw 2>&1); rc=$?
+check thaw_ends_the_freeze '[ $rc -eq 0 ] && [ ! -e "$T/move/frozen" ] && grep -q "^systemctl start matrix-synapse" $LOG \
+  && ! grep -qx "frozen-seen-by systemctl-start" $LOG && ! grep -qE "^(dropdb|pg_restore)" $LOG'
+setup thawapplied
+bash "$SCRIPT" snapshot >/dev/null 2>&1; bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1; : > "$T/move/frozen"; : > "$LOG"
+out=$(bash "$SCRIPT" thaw 2>&1); rc=$?
+check thaw_refuses_while_applied '[ $rc -ne 0 ] && [ -e "$T/move/frozen" ] && grep -q rollback <<<"$out" \
+  && ! grep -q "systemctl start" $LOG'
 
 # Progress with an ETA on every long step: pv -s <bytes> after an uncompressed pg_dump (-Z0, sized
 # by the sum of the tables' sizes, so the bar ends near 100%) and in
@@ -130,6 +163,7 @@ check shows_eta '[ "$restores" -eq 2 ] && [ "$pvs" -eq 2 ] && grep -qE "^pv .*-s
 setup usage
 bash "$SCRIPT" >/dev/null 2>&1; rc1=$?
 bash "$SCRIPT" bogus >/dev/null 2>&1; rc2=$?
-check bad_usage_fails '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && [ ! -s $LOG ]'
+bash "$SCRIPT" thaw extra >/dev/null 2>&1; rc3=$?
+check bad_usage_fails '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && [ ! -s $LOG ]'
 
 echo "$fails failed"; [ $fails -eq 0 ]

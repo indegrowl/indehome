@@ -17,7 +17,7 @@
 #
 # Synapse's settings are in modules/matrix-synapse-common.nix, shared with the import's build VM
 # (modules/matrix-build.nix). For the import, root also gets `mas-admin <mas-cli args>` and
-# `matrix-move snapshot | apply BUILD_DIR | rollback` (pkgs/matrix-move.sh). The laptop never
+# `matrix-move snapshot | apply BUILD_DIR | rollback | thaw` (pkgs/matrix-move.sh). The laptop never
 # loads the import's appservice.
 #
 # Power cut: the router goes off, so the tunnel is down and nobody reaches the server; phones
@@ -115,10 +115,15 @@ in
     # Synapse's settings and database: modules/matrix-synapse-common.nix (shared with the build VM).
     services.matrix-synapse.extraConfigFiles = [ cfg.synapseRuntimeConfig ];
     systemd.services.matrix-synapse.serviceConfig.MemoryMax = "512M";
-    # Never start Synapse while matrix-move restores its database (or after a restore failed):
-    # not at boot, not from a switch or a secret's restartUnits. matrix-move removes the marker
-    # once the move is complete; until then only 'matrix-move rollback' (or apply) brings it back.
-    systemd.services.matrix-synapse.unitConfig.ConditionPathExists = "!/var/lib/matrix-move/restoring";
+    # Never start Synapse while matrix-move restores its database (or after a restore failed), nor
+    # during the freeze (from 'matrix-move snapshot' until apply, rollback or thaw, so nothing is
+    # sent on the snapshotted database that apply would overwrite): not at boot, not from a switch
+    # or a secret's restartUnits, not by hand. Both conditions must hold. matrix-move removes the
+    # markers; pkgs/matrix-move.sh says when.
+    systemd.services.matrix-synapse.unitConfig.ConditionPathExists = [
+      "!/var/lib/matrix-move/restoring"
+      "!/var/lib/matrix-move/frozen"
+    ];
     environment.systemPackages = [ masAdmin matrixMove ];
 
     services.matrix-authentication-service = {

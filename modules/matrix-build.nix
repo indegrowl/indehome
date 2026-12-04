@@ -39,7 +39,8 @@ let
   # The first boot's work, before Synapse: the snapshot into an empty database, the media seed into
   # the media store. Progress (pv, rsync) goes to ${progress} for matrix-build-wait;
   # pg_restore's and rsync's messages go to the work folder (they may quote data or file names),
-  # never the journal. It never replaces a database an import has written into (state.sqlite).
+  # never the journal (PGOPTIONS keeps the restore's errors, which quote rows, out of the server's
+  # log too). It never replaces a database an import has written into (state.sqlite).
   dbScript = pkgs.writeShellScript "matrix-build-db" ''
     set -euo pipefail
     umask 077
@@ -55,7 +56,8 @@ let
         runuser -u postgres -- dropdb --if-exists matrix-synapse
         runuser -u postgres -- createdb -O matrix-synapse matrix-synapse
         if ! pv -f -i 5 -s "$size" ${w}/snapshot.dump 2> ${progress} \
-            | runuser -u postgres -- pg_restore --exit-on-error -d matrix-synapse 2> ${w}/restore.err; then
+            | runuser -u postgres -- env PGOPTIONS='-c log_min_messages=fatal -c log_min_error_statement=panic' \
+                pg_restore --exit-on-error -d matrix-synapse 2> ${w}/restore.err; then
           echo "pg_restore failed; its messages are in ${w}/restore.err (they may quote data)"
           exit 1
         fi

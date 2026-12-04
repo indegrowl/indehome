@@ -246,6 +246,12 @@ pkgs.testers.runNixOSTest {
         print(f"snapshot dump progress ended at {last_percent(laptop)}%")
         laptop.fail("systemctl is-active matrix-synapse.service")
         laptop.succeed("systemctl is-active matrix-authentication-service.service")  # MAS untouched
+        # The freeze holds: nothing (here an explicit start, as a reboot, a switch or a secret's
+        # restartUnits would) brings Synapse back on the snapshotted database during the build.
+        laptop.succeed("test -e /var/lib/matrix-move/frozen")
+        laptop.succeed("systemctl start matrix-synapse.service")  # skipped: its condition fails
+        laptop.fail("systemctl is-active matrix-synapse.service")
+        laptop.succeed("test \"$(systemctl show -p ConditionResult --value matrix-synapse.service)\" = no")
         laptop.succeed("test -s /var/lib/matrix-move/snapshot.dump -a -s /var/lib/matrix-move/signing.key -a -e /var/lib/matrix-move/media.list")
         laptop.succeed("test \"$(stat -c %a /var/lib/matrix-move)\" = 700")
         laptop.succeed("cmp /var/lib/matrix-move/signing.key /var/lib/matrix-synapse/homeserver.signing.key")
@@ -362,7 +368,7 @@ pkgs.testers.runNixOSTest {
         out = laptop.fail("matrix-move snapshot 2>&1")
         assert "a build is applied; run 'matrix-move rollback' first" in out, out
         laptop.succeed("test -e /var/lib/matrix-move/applied")
-        laptop.succeed("test ! -e /var/lib/matrix-move/restoring")  # the move completed
+        laptop.succeed("test ! -e /var/lib/matrix-move/restoring -a ! -e /var/lib/matrix-move/frozen")  # the move completed
         laptop.succeed("test -z \"$(find /var/lib/matrix-synapse/media_store ! -user matrix-synapse)\"")
         laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort | comm -23 /tmp/media-before - | wc -l | grep -qx 0")  # nothing deleted
         laptop_up()
@@ -397,7 +403,7 @@ pkgs.testers.runNixOSTest {
     with subtest("rollback_restores_snapshot"):
         laptop.succeed("matrix-move rollback 2>/tmp/move.log")
         print(laptop.succeed("cat /tmp/move.log"))
-        laptop.succeed("test ! -e /var/lib/matrix-move/applied -a ! -e /var/lib/matrix-move/restoring")
+        laptop.succeed("test ! -e /var/lib/matrix-move/applied -a ! -e /var/lib/matrix-move/restoring -a ! -e /var/lib/matrix-move/frozen")
         laptop_up()
         tok_i = token("indegrowl")
         rooms = joined(tok_i)
@@ -414,7 +420,21 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("systemctl start matrix-synapse.service")  # skipped: its condition fails
         laptop.fail("systemctl is-active matrix-synapse.service")
         laptop.succeed("test \"$(systemctl show -p ConditionResult --value matrix-synapse.service)\" = no")
+        # A restore that did not complete: no new snapshot over it, and no thaw.
+        out = laptop.fail("matrix-move snapshot 2>&1")
+        assert "a restore did not complete" in out, out
+        out = laptop.fail("matrix-move thaw 2>&1")
+        assert "a restore did not complete" in out, out
+        laptop.fail("test -e /var/lib/matrix-move/frozen")
         laptop.succeed("rm /var/lib/matrix-move/restoring && systemctl start matrix-synapse.service")
+        laptop_up()
+        # An abandoned build: snapshot freezes, thaw ends the freeze without a restore.
+        laptop.succeed("matrix-move snapshot 2>/dev/null")
+        laptop.succeed("systemctl start matrix-synapse.service")  # skipped: the freeze holds
+        laptop.fail("systemctl is-active matrix-synapse.service")
+        laptop.succeed("matrix-move thaw 2>/dev/null")
+        laptop.succeed("test ! -e /var/lib/matrix-move/frozen")
+        laptop.succeed("systemctl is-active matrix-synapse.service")
         laptop_up()
 
     # The importer end to end (pkgs/matrix-import), against this real Synapse and then MAS.

@@ -119,8 +119,9 @@ done
 chk $s.settings.app_service_config_files '[]'  # (the key is always there, from nixpkgs: empty)
 has environment.systemPackages mas-admin
 has environment.systemPackages matrix-move
-# Synapse never starts (boot, switch, restartUnits) while matrix-move restores its database.
-chk systemd.services.matrix-synapse.unitConfig.ConditionPathExists '"!/var/lib/matrix-move/restoring"'
+# Synapse never starts (boot, switch, restartUnits, by hand) while matrix-move restores its
+# database, nor during the freeze (snapshot until apply, rollback or thaw).
+chk systemd.services.matrix-synapse.unitConfig.ConditionPathExists '["!/var/lib/matrix-move/restoring","!/var/lib/matrix-move/frozen"]'
 synV=$(nix eval --json "$c.$s.package.version" 2>/dev/null || echo LAPTOP-MISSING)
 pgV=$(nix eval --json "$c.services.postgresql.package.version" 2>/dev/null || echo LAPTOP-MISSING)
 
