@@ -70,7 +70,8 @@ For the dry run, `"limit": 300` (so `check` compares against the same 300 per so
    `mas-admin manage issue-compatibility-token indegrowl --yes-i-want-to-grant-synapse-admin-privileges`,
    then for each room `DELETE /_synapse/admin/v2/rooms/<id>` with `{"purge": true}` on
    `127.0.0.1:8008`, poll `GET /_synapse/admin/v2/rooms/delete_status/<delete_id>`, then
-   `POST /_matrix/client/v3/logout` with that token.
+   `POST /_matrix/client/v3/logout` with that token on MAS (`127.0.0.1:8090`: Synapse has no
+   logout of its own under MAS).
 4. **Prepare the desktop:** `MATRIX_SERVER_NAME=<matrix_domain> scripts/matrix-build.sh prepare`.
 5. **Snapshot** (laptop): `sudo matrix-move snapshot`. Copy `/var/lib/matrix-move/snapshot.dump`,
    `snapshot.id`, `signing.key` and Synapse's media store (as `media_store_seed/`) into the work
