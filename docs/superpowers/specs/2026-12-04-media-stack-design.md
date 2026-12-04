@@ -321,7 +321,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 ### Approaches considered (step 4)
 1. **NixOS's Recyclarr service + `pkgs/arr-setup.py` extended to Radarr and Sonarr (chosen, owner).**
    - The script covers logins, the download client, root folders, file handling, naming and the Prowlarr link.
-   - Recyclarr covers profiles, custom formats and quality sizes. It runs after the setup and then daily, so preset updates arrive on their own.
+   - Recyclarr covers profiles, custom formats and quality sizes. It runs before the setup (after the apps start) and then daily, so preset updates arrive on their own.
    - The least new code, and the quality rules come straight from the source. The NixOS module (pinned nixpkgs, `nixos/modules/services/misc/recyclarr.nix`) takes API keys as `_secret` files, so they stay out of the store.
 2. **The same split, but Recyclarr is run only by our setup script.** Rules out ordering surprises, but it's extra code where a ready-made service exists, and there are no daily updates. Rejected.
 3. **One all-in-one tool (Configarr, Buildarr).** Less proven; Buildarr is barely maintained. It would also replace a script that already works for Prowlarr. Rejected.
@@ -368,7 +368,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
   - The default profiles: Radarr's "HD Bluray + WEB" and Sonarr's "WEB-1080p", each from the TRaSH template with its custom formats and scores, TRaSH's quality sizes, and "Language: Not Original" at -10000.
   - Plus "Any language" in each app: the same profile without that format.
   - The add dialogs remember the last profile picked in the browser, so the server can't set a default. The owner picks the original-language profile once. Radarr's and Sonarr's own built-in profiles stay (nothing is deleted).
-  - It runs **after** `radarr-setup` and `sonarr-setup`, and daily at 05:00, after the 03:00 backup and the 04:00 music upload. A failed run shows in `systemctl --failed`. The apps keep working with the last synced rules.
+  - Order: the apps start, then Recyclarr, then `radarr-setup` and `sonarr-setup` (they want it but don't require it, so a failed sync never stops them). The setup then fixes Radarr's profile language: Recyclarr 8.8.1 creates both profiles with language Original and can't change it, and `radarr-setup` sets them to Any. Recyclarr also runs daily at 05:00, after the 03:00 backup and the 04:00 music upload. A failed run shows in `systemctl --failed`. The apps keep working with the last synced rules.
   - Recyclarr never deletes custom formats or profiles it doesn't manage. Its `delete_old_custom_formats` stays off.
 - **Memory caps:** Radarr and Sonarr `MemoryMax=1G` each, Recyclarr `512M`.
 - **Backup:** `/var/lib/radarr` and `/var/lib/sonarr` (followed movies and shows, history) are covered by the nightly `/var/lib` backup. Recyclarr's state is a cache only.
@@ -397,7 +397,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 5. Deleting a test file by hand unmonitors it, and nothing is downloaded again.
 
 ### Notes from the design review
-- **"Language: Not Original" exists for both apps (checked 2026-12-04):** TRaSH trash_id `d6e9318c875905d6cfb5bee961afcea9`, default score -10000, a negated "Original" language condition. It is on the Radarr and Sonarr language tips pages. Per the guide, Radarr's profile language must be **Any** when language custom formats are used. The builder confirms the ID against the guide copy Recyclarr pulls.
+- **"Language: Not Original" exists for both apps (checked 2026-12-04):** TRaSH trash_id Radarr `d6e9318c875905d6cfb5bee961afcea9`, Sonarr `ae575f95ab639ba5d15f663bf019e3e8` (each app has its own ID; Sonarr's corrected at build time), default score -10000, a negated "Original" language condition. It is on the Radarr and Sonarr language tips pages. Per the guide, Radarr's profile language must be **Any** when language custom formats are used. The builder confirms the ID against the guide copy Recyclarr pulls.
 - **No push before the transfer ends (Claude's call):** a push to `main` is a deploy (comin), so the whole step waits for the owner's word, not only the checks on the laptop. Doc commits stay local until then.
 
 ### Left to the builder

@@ -86,12 +86,21 @@ has sops.secrets.sonarr_password.restartUnits sonarr-setup.service
 has sops.secrets.qbittorrent_password.restartUnits radarr-setup.service
 has sops.secrets.qbittorrent_password.restartUnits sonarr-setup.service
 
-# Recyclarr: after both setups (not required by them), daily at 05:00.
-for s in radarr-setup.service sonarr-setup.service; do
-  has systemd.services.recyclarr.after $s
-  has systemd.services.recyclarr.wantedBy $s
-  hasnt systemd.services.recyclarr.requires $s
+# Order: apps -> Recyclarr -> setups. The setups want Recyclarr (never require it: a failed sync
+# must not stop them), and Recyclarr pulls nothing back in (no restart loop). Daily at 05:00.
+for a in radarr sonarr; do
+  has systemd.services.recyclarr.after $a.service
+  has systemd.services.$a-setup.after recyclarr.service
+  has systemd.services.$a-setup.wants recyclarr.service
+  hasnt systemd.services.$a-setup.requires recyclarr
+  hasnt systemd.services.$a-setup.requisite recyclarr
+  hasnt systemd.services.$a-setup.bindsTo recyclarr
 done
+chk systemd.services.recyclarr.wantedBy '[]'
+chk systemd.services.recyclarr.wants '[]'
+chk systemd.services.recyclarr.requires '[]'
+hasnt systemd.services.recyclarr.after setup
+has systemd.services.recyclarr.serviceConfig.ExecStartPre recyclarr-wait-for-apps
 chk systemd.timers.recyclarr.timerConfig.OnCalendar '"*-*-* 05:00:00"'
 y='y: let s = y.services.recyclarr.configuration; in'
 ychk() { v=$(nix eval --json "$c" --apply "$y $1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   recyclarr: $1"; else echo "FAIL recyclarr: $1 = $v (want $2)"; r=1; fi; }
@@ -124,6 +133,8 @@ dchk radarr 'd.rootFolders' '["/srv/media/movies"]'
 dchk sonarr 'd.rootFolders' '["/srv/media/tv"]'
 dchk radarr 'd.mediaManagement.autoUnmonitorPreviouslyDownloadedMovies' 'true'
 dchk sonarr 'd.mediaManagement.autoUnmonitorPreviouslyDownloadedEpisodes' 'true'
+dchk radarr 'd.qualityProfileLanguages' '{"Any language":"Any","HD Bluray + WEB":"Any"}'
+dchk sonarr 'd ? qualityProfileLanguages' 'false'
 dchk radarr 'd.naming' '{"movieFolderFormat":"{Movie Title} ({Release Year})","renameMovies":true}'
 dchk sonarr 'd.naming' '{"renameEpisodes":true,"seasonFolderFormat":"Season {season}","standardEpisodeFormat":"{Series Title} - S{season:00}E{episode:00} - {Episode Title} {Quality Full}"}'
 

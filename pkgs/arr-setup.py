@@ -283,7 +283,8 @@ def ensure_provider(api, path, d, what, current, schemas, state, report, key_pre
 
 
 def setup_servarr(app, decl, state, report, failed):
-    """Radarr or Sonarr: login, download clients, root folders, media management, naming.
+    """Radarr or Sonarr: login, download clients, root folders, media management, naming, and the
+    language of named quality profiles (qualityProfileLanguages, Radarr).
     Changes and failures are named "<app> <what>"; state keys are <app>/downloadclient/<name>/<field>."""
     outer_report, outer_failed = report, failed
     report = lambda what: outer_report("%s %s" % (app, what))
@@ -331,6 +332,30 @@ def setup_servarr(app, decl, state, report, failed):
                 report("%s (updated)" % what)
         except ERRORS as e:
             failed(what, e)
+
+    # Radarr's profile language. Recyclarr creates the profiles (after this unit on the first
+    # boot, before it later) and never changes their language; a profile not there yet is only said.
+    wanted = decl.get("qualityProfileLanguages", {})
+    if wanted:
+        try:
+            profiles = {q["name"]: q for q in api.call("GET", "/qualityprofile")}
+            languages = None
+            for name, language in wanted.items():
+                q = profiles.get(name)
+                if q is None:
+                    print("arr-setup: %s profile '%s' not there yet" % (app, name), flush=True)
+                    continue
+                if (q.get("language") or {}).get("name") == language:
+                    continue
+                if languages is None:
+                    languages = {l["name"]: l for l in api.call("GET", "/language")}
+                if language not in languages:
+                    raise Fail("no language '%s'" % language)
+                q["language"] = {"id": languages[language]["id"], "name": language}
+                api.call("PUT", "/qualityprofile/%s" % q["id"], q)
+                report("profile %s language" % name)
+        except ERRORS as e:
+            failed("profile languages", e)
 
 
 APPS = {"prowlarr": setup_prowlarr, "radarr": functools.partial(setup_servarr, "radarr"),

@@ -499,6 +499,10 @@ class ServarrFake:
                          "naming": dict(copy.deepcopy(rec["naming"]), id=1)}
         self.clients = []
         self.roots = []
+        # Quality profiles (as Recyclarr leaves them) and Radarr's languages.
+        self.profiles = []
+        self.languages = [{"id": -1, "name": "Any"}, {"id": -2, "name": "Original"},
+                          {"id": 1, "name": "English"}]
         self.next_id = 10
 
     @staticmethod
@@ -567,6 +571,17 @@ class ServarrFake:
                             if c["id"] == int(p[1]):
                                 fake.clients[i] = dict(body, id=c["id"])
                                 return self.reply(202, fake.masked(fake.clients[i]))
+                        return self.reply(404)
+                if path == "language" and method == "GET":
+                    return self.reply(200, fake.languages)
+                if p[0] == "qualityprofile":
+                    if method == "GET" and len(p) == 1:
+                        return self.reply(200, fake.profiles)
+                    if method == "PUT" and len(p) == 2:
+                        for i, q in enumerate(fake.profiles):
+                            if q["id"] == int(p[1]):
+                                fake.profiles[i] = dict(body, id=q["id"])
+                                return self.reply(202, fake.profiles[i])
                         return self.reply(404)
                 if p[0] == "rootfolder":
                     if method == "GET":
@@ -690,6 +705,55 @@ class ServarrTest(unittest.TestCase):
         self.assertEqual(host["username"], "admin")
         self.assertEqual(host["authenticationMethod"], "forms")
         self.assertEqual(host["password"], LOGIN_PASS)
+
+    def profile(self, name, language):
+        lang = [l for l in self.fake.languages if l["name"] == language][0]
+        q = {"id": self.fake.new_id(), "name": name, "upgradeAllowed": True, "cutoff": 7,
+             "items": [], "formatItems": [{"format": 3, "name": "Language: Not Original", "score": -10000}],
+             "language": dict(lang)}
+        self.fake.profiles.append(q)
+        return q
+
+    def test_profile_language_set_when_different(self):
+        self.decl["radarr"]["qualityProfileLanguages"] = {"HD Bluray + WEB": "Any", "Any language": "Any"}
+        self.profile("HD Bluray + WEB", "Original")
+        self.profile("Any language", "Original")
+        other = copy.deepcopy(self.profile("HD-1080p", "Original"))
+        r = self.run_ok()
+        self.assertIn("changed: radarr profile HD Bluray + WEB language", r.stdout)
+        self.assertIn("changed: radarr profile Any language language", r.stdout)
+        langs = {q["name"]: q["language"] for q in self.fake.profiles}
+        self.assertEqual(langs["HD Bluray + WEB"], {"id": -1, "name": "Any"})
+        self.assertEqual(langs["Any language"], {"id": -1, "name": "Any"})
+        # Everything else in the profile is kept, and undeclared profiles are left alone.
+        q = [q for q in self.fake.profiles if q["name"] == "Any language"][0]
+        self.assertEqual(q["formatItems"], [{"format": 3, "name": "Language: Not Original", "score": -10000}])
+        self.assertEqual([q for q in self.fake.profiles if q["name"] == "HD-1080p"], [other])
+        start = len(self.fake.requests)
+        self.assertEqual(self.run_ok().stdout.strip(), "unchanged")
+        self.assertEqual(self.writes(self.fake, start), [("PUT", "/api/v3/config/host/1")])
+
+    def test_profile_language_unchanged_when_equal(self):
+        self.decl["radarr"]["qualityProfileLanguages"] = {"Any language": "Any"}
+        self.profile("Any language", "Any")
+        r = self.run_ok()
+        self.assertNotIn("profile", r.stdout)
+        self.assertFalse([w for w in self.writes(self.fake) if "qualityprofile" in w[1]])
+
+    def test_profile_missing_not_a_failure(self):
+        # Recyclarr has not created it yet (first boot with GitHub down): said, not failed.
+        self.decl["radarr"]["qualityProfileLanguages"] = {"Any language": "Any"}
+        r = self.run_ok()
+        self.assertIn("arr-setup: radarr profile 'Any language' not there yet", r.stdout)
+        self.assertNotIn("Any language", r.stderr)
+        self.assertFalse([w for w in self.writes(self.fake) if "qualityprofile" in w[1]])
+
+    def test_profile_unknown_language_fails(self):
+        self.decl["radarr"]["qualityProfileLanguages"] = {"Any language": "Klingon"}
+        self.profile("Any language", "Original")
+        r = self.run_script()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Klingon", r.stderr)
 
     def test_servarr_second_run_unchanged(self):
         self.run_ok()

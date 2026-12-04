@@ -15,8 +15,11 @@
 #
 # Quality rules come from Recyclarr (TRaSH Guides presets): Radarr "HD Bluray + WEB", Sonarr
 # "WEB-1080p", each with "Language: Not Original" at -10000, plus an "Any language" copy of each
-# without it (picked per title for a dub). It runs after both setups and daily at 05:00. A failed
-# sync leaves the apps on the last synced rules; it never deletes formats or profiles.
+# without it (picked per title for a dub). It runs after the apps start, before their setups, and
+# daily at 05:00. A failed sync leaves the apps on the last synced rules (the setups still run);
+# it never deletes formats or profiles. Recyclarr 8.8.1 can't set Radarr's profile language: it
+# creates both profiles with Original (which would refuse dubs even in "Any language"), so
+# radarr-setup sets them to Any; the "Language: Not Original" format does the filtering.
 #
 # Files: both apps are in group `media` with UMask 0002, and start only once /srv/media is mounted
 # and its folders exist (never on the bare root disk). Imports hardlink from downloads/.
@@ -44,6 +47,8 @@ let
         renameMovies = true;
         movieFolderFormat = "{Movie Title} ({Release Year})";
       };
+      # TRaSH: language custom formats need profile language Any (Recyclarr creates Original).
+      extra.qualityProfileLanguages = { "HD Bluray + WEB" = "Any"; "Any language" = "Any"; };
     };
     sonarr = {
       title = "Sonarr";
@@ -57,6 +62,7 @@ let
         standardEpisodeFormat = "{Series Title} - S{season:00}E{episode:00} - {Episode Title} {Quality Full}";
         seasonFolderFormat = "Season {season}";
       };
+      extra = { }; # Sonarr profiles have no language
     };
   };
 
@@ -146,14 +152,17 @@ let
           minimumFreeSpaceWhenImporting = 10240; # MB
         } // a.mediaManagement;
         inherit (a) naming;
-      };
+      } // a.extra;
 
       # As prowlarr-setup, but on the host (reaches the app at 127.0.0.1 and qBittorrent over the
       # bridge), with its own state file.
       systemd.services."${name}-setup" = {
         description = "Apply the declared ${name} setup (login, download client, root folder, files, naming)";
-        after = [ "${name}.service" "media-layout.service" ];
-        wants = [ "media-layout.service" ];
+        # After Recyclarr, so the first run already finds its profiles. Wants, not Requires: a
+        # failed sync doesn't stop the setup. Recyclarr (oneshot, nothing pulls the setups back in)
+        # runs again with each start of this unit, retries included.
+        after = [ "${name}.service" "media-layout.service" "recyclarr.service" ];
+        wants = [ "media-layout.service" "recyclarr.service" ];
         partOf = [ "${name}.service" ];
         wantedBy = [ "${name}.service" ];
         environment.ARR_SETUP_STATE = "/var/lib/arr-setup-${name}/state.json";
@@ -196,6 +205,17 @@ let
         qbittorrent_password.restartUnits = [ "${name}-setup.service" ];
       };
     };
+
+  waitForApps = pkgs.writeShellScript "recyclarr-wait-for-apps" ''
+    for port in ${toString (lib.mapAttrsToList (_: a: a.port) apps)}; do
+      for i in $(${pkgs.coreutils}/bin/seq 300); do
+        ${pkgs.curl}/bin/curl -sf -o /dev/null http://127.0.0.1:$port/ping && continue 2
+        ${pkgs.coreutils}/bin/sleep 1
+      done
+      echo "recyclarr: nothing answers on 127.0.0.1:$port" >&2
+      exit 1
+    done
+  '';
 
   # TRaSH Guides IDs (docs/json in github.com/TRaSH-Guides/Guides, checked 2026-12-04).
   trash = {
@@ -288,12 +308,17 @@ in
         };
       };
 
-      # After both setups (so logins and keys are in place), not required by them: a failed sync
+      # Order: apps -> Recyclarr -> setups (the setups want it, see above). The apps' API keys come
+      # from their environment files, so Recyclarr needs nothing from the setups. A failed sync
       # (GitHub down, a guide change) shows in `systemctl --failed` and nothing else stops.
       systemd.services.recyclarr = {
-        after = [ "radarr-setup.service" "sonarr-setup.service" ];
-        wantedBy = [ "radarr-setup.service" "sonarr-setup.service" ];
-        serviceConfig.MemoryMax = "512M";
+        after = [ "radarr.service" "sonarr.service" ];
+        serviceConfig = {
+          MemoryMax = "512M";
+          # The apps count as started at once (Type simple) and may still be migrating: wait for
+          # them to answer, up to 5 min each, rather than fail on a refused connection.
+          ExecStartPre = [ "${waitForApps}" ];
+        };
       };
     }
   ];
