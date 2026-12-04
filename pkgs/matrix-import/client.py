@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 USERS = {"owner": "indegrowl", "bhavana": "lunastixx"}
-RETRY_STATUS = {502, 503, 504}
+RETRY_STATUS = {500, 502, 503, 504}
 MAX_BACKOFF = 60
 MAX_RATE_LIMITED = 1000   # 429 answers in a row before giving up
 
@@ -54,7 +54,10 @@ class Client:
 
     def _req(self, method: str, path: str, *, who: str | None = None, query: dict | None = None,
              body: dict | None = None, file: Path | None = None,
-             ctype: str | None = None, ok404: bool = False) -> dict:
+             ctype: str | None = None, ok404: bool = False, retry: bool = True,
+             before_retry=None) -> dict:
+        """retry=False: a 5xx or lost answer fails at once (429 still waits: it was refused).
+        before_retry() runs before each re-send; a non-None answer is returned instead."""
         q = dict(query or {})
         if who is not None:
             q = {"user_id": self.user(who), **q}
@@ -86,18 +89,22 @@ class Client:
                     continue
                 if status == 404 and ok404:
                     return {}
-                if status not in RETRY_STATUS or failures >= self.retries:
+                if status not in RETRY_STATUS or failures >= self.retries or not retry:
                     code = payload.get("errcode")
                     raise ServerError(f"HTTP {status}" + (f" {code}" if isinstance(code, str) else "")) from None
             except (urllib.error.URLError, http.client.HTTPException, ConnectionError,
                     socket.timeout, TimeoutError) as e:
-                if failures >= self.retries:
+                if failures >= self.retries or not retry:
                     raise ServerError(f"no answer from the homeserver ({type(e).__name__})") from None
             finally:
                 if f is not None:
                     f.close()
             self.sleep(min(2 ** failures, MAX_BACKOFF))
             failures += 1
+            if before_retry is not None:
+                found = before_retry()
+                if found is not None:
+                    return found
 
     @staticmethod
     def _payload(e: urllib.error.HTTPError) -> dict:
@@ -112,22 +119,33 @@ class Client:
     # API
 
     def create_room(self) -> str:
-        room = self._req("POST", "/_matrix/client/v3/createRoom", who="owner", body={
-            "preset": "trusted_private_chat",
-            "is_direct": True,
-            "invite": [self.user("bhavana")],
-            "initial_state": [{"type": "m.room.history_visibility", "state_key": "",
-                               "content": {"history_visibility": "shared"}}],
-        })["room_id"]
-        self.join(room, "bhavana")
-        return room
+        """Creates the room (bhavana is invited; start() makes her join). Not retried: a lost
+        answer could leave a room nobody recorded, so the operator checks first."""
+        try:
+            return self._req("POST", "/_matrix/client/v3/createRoom", who="owner", retry=False, body={
+                "preset": "trusted_private_chat",
+                "is_direct": True,
+                "invite": [self.user("bhavana")],
+                "initial_state": [{"type": "m.room.history_visibility", "state_key": "",
+                                   "content": {"history_visibility": "shared"}}],
+            })["room_id"]
+        except ServerError as e:
+            raise ServerError(f"creating the room failed ({e}); not retried: check the "
+                              "homeserver for a room it may have created before rerunning") from None
 
     def join(self, room: str, who: str) -> None:
         self._req("POST", f"/_matrix/client/v3/join/{_q(room)}", who=who, body={})
 
-    def send(self, room: str, who: str, etype: str, content: dict, ts: int, txn: str) -> str:
+    def send(self, room: str, who: str, etype: str, content: dict, ts: int, txn: str,
+             before_retry=None) -> str:
+        """before_retry() -> event ID or None: lets the caller find a send that was stored
+        but whose answer was lost, instead of sending it again."""
+        def found():
+            ev = before_retry()
+            return {"event_id": ev} if ev is not None else None
         return self._req("PUT", f"/_matrix/client/v3/rooms/{_q(room)}/send/{_q(etype)}/{_q(txn)}",
-                         who=who, query={"ts": str(ts)}, body=content)["event_id"]
+                         who=who, query={"ts": str(ts)}, body=content,
+                         before_retry=found if before_retry else None)["event_id"]
 
     def upload(self, who: str, path: Path, mimetype: str | None, filename: str | None) -> str:
         """Streams the file. filename is deliberately not sent (it would reach Synapse's log)."""
@@ -166,6 +184,12 @@ class Client:
         for who in ("owner", "bhavana"):
             self._req("POST", f"/_matrix/client/v3/rooms/{_q(room)}/read_markers", who=who,
                       body={"m.fully_read": event, "m.read": event})
+
+    def last_event(self, room: str) -> dict | None:
+        """The room's newest event, as the owner sees it."""
+        chunk = self._req("GET", f"/_matrix/client/v3/rooms/{_q(room)}/messages", who="owner",
+                          query={"dir": "b", "limit": "1"}).get("chunk") or []
+        return chunk[0] if chunk else None
 
     def messages(self, room: str, who: str, from_token: str | None) -> dict:
         q = {"dir": "f", "limit": str(self.page_size)}

@@ -11,7 +11,7 @@ import fake_synapse
 from client import Client, ServerError, UploadTooLarge
 from fake_synapse import FakeSynapse
 from fixtures import make_msgstore, make_telegram_export
-from importer import check, finish, run, start, txn_id
+from importer import ImportFailed, check, finish, run, start, txn_id
 from model import Media, Message, merge
 from state import State
 from telegram import read_telegram
@@ -169,25 +169,59 @@ class ImportTests(Base):
             self.assertEqual(self.fake.read_markers[(u, room)],
                              {"m.fully_read": last_ev, "m.read": last_ev})
 
+    def parts(self, msgs):
+        return sum(1 + bool(m.edited_ts) + len(m.reactions) for m in msgs)
+
     def test_resume_after_unrecorded_send(self):
         self.fake.drop_send = 10
         with self.assertRaises(ServerError):
             self.import_all(self.client(retries=0))
         self.assertEqual(len(self.fake.of("PUT", "/send/")), 10)
         tenth = self.fake.of("PUT", "/send/")[9]
+        stored = self.fake.events(self.state.room())[-1]
         room = self.state.room()
         c, room2, msgs, last = self.import_all()
         self.assertEqual(room2, room)
-        self.assertEqual(self.fake.of("PUT", "/send/")[10]["path"], tenth["path"])
+        # the stored-but-unrecorded event is found in the room, not sent again
+        self.assertNotIn(tenth["path"], [r["path"] for r in self.fake.of("PUT", "/send/")[10:]])
+        tag = stored["content"]["org.indehome.import"]
+        self.assertEqual(self.state.event(room, tag["id"], tag["part"]), stored["event_id"])
         self.assert_complete(room, msgs)
-        self.assertEqual(len(self.fake.events(room)),
-                         sum(1 + bool(m.edited_ts) + len(m.reactions) for m in msgs))
+        self.assertEqual(len(self.fake.events(room)), self.parts(msgs))
+
+    def test_restart_after_unrecorded_send_no_duplicate(self):
+        self.fake.drop_send = 10
+        with self.assertRaises(ServerError):
+            self.import_all(self.client(retries=0))
+        self.fake.forget_txns()  # Synapse restarted: the transaction cache is gone
+        c, room, msgs, last = self.import_all()
+        self.assert_complete(room, msgs)
+        self.assertEqual(len(self.fake.events(room)), self.parts(msgs))
+        back = [r for r in self.fake.of("GET", "/messages") if r["query"].get("dir") == "b"]
+        self.assertTrue(back and all(r["user"] == OWNER and r["query"]["limit"] == "1"
+                                     for r in back))
 
     def test_dropped_response_retried_in_the_same_run(self):
         self.fake.drop_send = 3
         c, room, msgs, last = self.import_all()
         self.assert_complete(room, msgs)
         self.assertEqual(self.sleeps, [1])
+
+    def test_dropped_response_after_restart_in_the_same_run_no_duplicate(self):
+        self.fake.drop_send, self.fake.forget_on_drop = 3, True
+        c, room, msgs, last = self.import_all()
+        self.assert_complete(room, msgs)
+        self.assertEqual(len(self.fake.events(room)), self.parts(msgs))
+        self.assertEqual(len(self.fake.of("PUT", "/send/")), self.parts(msgs))
+        self.assertEqual(self.sleeps, [1])
+
+    def test_empty_input(self):
+        c = self.client()
+        room = start(c, self.state)
+        self.assertIsNone(run(c, self.state, room, [], total=0, progress=lambda s: None))
+        finish(c, self.state, room, None)
+        self.assertTrue(self.state.finished(room))
+        self.assertEqual(self.fake.push_rules, {})
 
     def test_stop_after_then_resume(self):
         c, room, msgs, last = self.import_all(stop_after=7)
@@ -217,12 +251,12 @@ class ImportTests(Base):
         c = self.client()
         room = start(c, self.state)
         msgs = self.messages()
-        self.fake.fail_next(3, 502)
+        self.fake.fail_next(3, 502, path="/send/")
         run(c, self.state, room, msgs[:3], total=3, progress=lambda s: None)
         self.assertEqual(self.sleeps, [1, 2, 4])
         self.assertEqual(len(self.fake.tagged(room)), 3)
         self.sleeps.clear()
-        self.fake.fail_next(10**6, 502)
+        self.fake.fail_next(10**6, 502, path="/send/")
         with self.assertRaises(ServerError) as cm:
             run(c, self.state, room, msgs, total=len(msgs), progress=lambda s: None)
         self.assertIn(msgs[2].source_id, str(cm.exception))
@@ -232,10 +266,31 @@ class ImportTests(Base):
         run(c, self.state, room, msgs, total=len(msgs), progress=lambda s: None)
         self.assert_complete(room, msgs)
 
+    def test_http_500_retried(self):
+        c = self.client()
+        room = start(c, self.state)
+        self.fake.fail_next(2, 500, path="/send/")
+        run(c, self.state, room, self.messages()[:1], total=1, progress=lambda s: None)
+        self.assertEqual(self.sleeps, [1, 2])
+        self.assertEqual(len(self.fake.tagged(room)), 1)
+
+    def test_unexpected_error_names_ids_only(self):
+        c = self.client()
+        room = start(c, self.state)
+        msgs = self.messages()[:2]
+        gone = Media(kind="file", path=self.dir / "SECRET-gone.bin", mimetype=None, name="SECRET-g",
+                     size=1, width=None, height=None, duration_ms=None, missing=None)
+        bad = Message(source="telegram", source_id="telegram:77", seq=77, sender="owner",
+                      ts=msgs[-1].ts + 1, kind="media", media=gone)
+        with self.assertRaises(ImportFailed) as cm:
+            run(c, self.state, room, msgs + [bad], total=3, progress=lambda s: None)
+        self.assertEqual(str(cm.exception), "failed (FileNotFoundError) while posting telegram:77; "
+                                            f"last recorded {msgs[-1].source_id}")
+
     def test_client_errors_stop_at_once(self):
         c = self.client()
         room = start(c, self.state)
-        self.fake.fail_next(1, 403)
+        self.fake.fail_next(1, 403, path="/send/")
         with self.assertRaises(ServerError) as cm:
             run(c, self.state, room, self.messages(), total=1, progress=lambda s: None)
         self.assertEqual(self.sleeps, [])
@@ -249,6 +304,29 @@ class ImportTests(Base):
         self.assertEqual(self.sleeps, [1, 2])
         with self.assertRaises(ServerError):
             Client("http://127.0.0.1:9", fake_synapse.TOKEN, retries=2, sleep=self.sleeps.append)
+
+    def test_create_room_not_retried(self):
+        c = self.client()
+        self.fake.fail_next(1, 502, path="/createRoom")
+        with self.assertRaises(ServerError) as cm:
+            start(c, self.state)
+        self.assertIn("room", str(cm.exception))
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(len(self.fake.of("POST", "/createRoom")), 1)
+        self.assertIsNone(self.state.room())
+
+    def test_room_recorded_before_join(self):
+        c = self.client()
+        self.fake.fail_next(1, 403, path="/join/")
+        with self.assertRaises(ServerError):
+            start(c, self.state)
+        room = self.state.room()
+        self.assertIsNotNone(room)
+        self.assertEqual(start(c, self.state), room)
+        self.assertEqual(len(self.fake.of("POST", "/createRoom")), 1)
+        self.assertIn(BHAVANA, self.fake.rooms[room]["members"])
+        self.assertEqual(self.fake.account_data[(BHAVANA, "m.direct")], {OWNER: [room]})
+        self.assertEqual(set(self.fake.push_rules), {(OWNER, room), (BHAVANA, room)})
 
     def test_honours_429_retry_after(self):
         c = self.client()
@@ -278,24 +356,46 @@ class ImportTests(Base):
                          ["telegram:1"])
         self.assertEqual(len(self.fake.of("POST", "/upload")), 1)
 
-    def test_progress_eta_with_fake_clock(self):
+    def progress_run(self, recorded, times):
         room = "!p:x"
         self.state.add_room(room)
         msgs = [Message(source="telegram", source_id=f"telegram:{i}", seq=i, sender="owner",
                         ts=86400 * 1000 * 400 + i, kind="text", text="SECRET-t")
                 for i in range(2500)]
-        for m in msgs:
+        for m in msgs[:recorded]:
             self.state.record(room, m.source_id, "msg", f"$e{m.seq}")
-        times = iter([0.0, 100.0, 150.0, 200.0])
+        clock = iter(times)
         lines = []
-        last = run(None, self.state, room, msgs, total=1_000_000, progress=lines.append,
-                   clock=lambda: next(times))
+        last = run(StubClient(), self.state, room, msgs, total=1_000_000, progress=lines.append,
+                   clock=lambda: next(clock))
         self.assertEqual(last, "$e2499")
-        self.assertEqual(lines, [
+        return lines
+
+    def test_progress_eta_with_fake_clock(self):
+        self.assertEqual(self.progress_run(0, [0.0, 100.0, 150.0, 200.0]), [
             "1000/1000000 1971-02 10.0/s ETA 27h45m",
             "2000/1000000 1971-02 20.0/s ETA 13h52m",
             "2500/1000000 1971-02 10.0/s ETA 27h43m",
         ])
+
+    def test_progress_after_resume_counts_only_sends(self):
+        # 1,500 already posted: the skipped ones neither make a rate nor an ETA of 0h00m
+        self.assertEqual(self.progress_run(1500, [0.0, 0.0, 50.0, 100.0]), [
+            "1000/1000000 1971-02 --/s ETA --",
+            "2000/1000000 1971-02 10.0/s ETA 27h44m",
+            "2500/1000000 1971-02 10.0/s ETA 27h43m",
+        ])
+
+
+class StubClient:
+    """Answers sends with $e<seq> (the progress tests need no HTTP)."""
+    max_upload = 100
+
+    def last_event(self, room):
+        return None
+
+    def send(self, room, who, etype, content, ts, txn, before_retry=None):
+        return "$e" + content["org.indehome.import"]["id"].split(":")[1]
 
 
 class CheckTests(Base):
@@ -316,8 +416,13 @@ class CheckTests(Base):
         de = sum(1 for m in msgs if m.media and m.media.missing == "deleted")
         self.assertEqual(res["placeholders"], {"view_once": vo, "deleted": de})
         self.assertTrue(vo and de)
-        c.page_size = 7  # check pages through /messages
-        self.assertEqual(check(c, self.state, room, exp), res)
+        c.page_size = 1  # check pages through /messages, with progress every 50 pages
+        lines = []
+        clock = iter(range(0, 1000, 10))
+        self.assertEqual(check(c, self.state, room, exp, progress=lines.append,
+                               clock=lambda: float(next(clock))), res)
+        total = len(self.fake.events(room))
+        self.assertEqual(lines, [f"checked 50/{total} events 5.0/s ETA 0h01m"])
         dup = dict(self.fake.tagged(room)[3]["content"])
         self.fake.inject(room, OWNER, "m.room.message", dup)
         res = check(c, self.state, room, exp)
@@ -360,6 +465,7 @@ class CliTests(Base):
         self.assertGreater(out["media_bytes"], 0)
         p = self.cli(cfg, "import", "--stop-after", "5")
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"read {len(self.messages())} messages", p.stdout)
         room = self.cli_state().room()
         self.assertEqual(len(self.fake.tagged(room)), 5)
         p = self.cli(cfg, "import")
@@ -388,6 +494,13 @@ class CliTests(Base):
         self.assertEqual(self.cli(cfg, "check").returncode, 0)
         p = self.cli(cfg, "import", "--limit", "4")
         self.assertNotEqual(p.returncode, 0)  # the room is finished: nothing to resume
+
+    def test_empty_import_finishes(self):
+        cfg = self.config(limit=0)
+        p = self.cli(cfg, "import")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("finished", p.stdout)
+        self.assertEqual(self.cli(cfg, "check").returncode, 0)
 
     def test_errors_are_one_line_and_content_free(self):
         cfg = self.config()

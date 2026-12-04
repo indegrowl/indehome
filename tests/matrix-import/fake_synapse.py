@@ -1,8 +1,10 @@
 """A fake Synapse for the importer tests: just the appservice endpoints matrix-import uses.
 
-Records every request, and can fail the next N requests (502 or another code), drop the
-connection without an answer, answer 429 with retry_after_ms, or store the Nth send and
-drop its response.
+Records every request, and can fail the next N requests (502 or another code, optionally only
+those whose path contains a string), drop the connection without an answer, answer 429 with
+retry_after_ms, or store the Nth send and drop its response. Like real Synapse for appservice
+requests (no device), transaction IDs are only remembered until a restart: forget_txns()
+simulates one, and forget_on_drop forgets them right after the dropped send.
 """
 import json
 import threading
@@ -26,10 +28,12 @@ class FakeSynapse:
         self.read_markers = {}    # (user, room) -> body
         self.fail = 0             # answer fail_code to this many more requests
         self.fail_code = 502
+        self.fail_path = ""       # only requests whose path contains this fail
         self.refuse = 0           # close this many more connections without an answer
         self.limit = 0            # answer 429 to this many more requests
         self.limit_ms = 0
         self.drop_send = None     # store the send with this number (1-based) and drop its response
+        self.forget_on_drop = False
         self.sends = 0
         self.next_id = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -45,9 +49,14 @@ class FakeSynapse:
         return f"{prefix}{self.next_id}"
 
     # helpers for tests
-    def fail_next(self, n, code=502):
+    def fail_next(self, n, code=502, path=""):
         with self.lock:
-            self.fail, self.fail_code = n, code
+            self.fail, self.fail_code, self.fail_path = n, code, path
+
+    def forget_txns(self):
+        """A Synapse restart: the in-memory transaction cache is gone."""
+        with self.lock:
+            self.txns.clear()
 
     def events(self, room):
         return [e for e in self.rooms[room]["events"]]
@@ -101,7 +110,7 @@ class FakeSynapse:
                     if fake.refuse > 0:
                         fake.refuse -= 1
                         return  # no answer: the client sees the connection close
-                    if fake.fail > 0:
+                    if fake.fail > 0 and fake.fail_path in path:
                         fake.fail -= 1
                         return self.err(fake.fail_code, "M_UNKNOWN")
                     if fake.limit > 0:
@@ -148,6 +157,8 @@ class FakeSynapse:
                             r["events"].append(ev)
                             fake.txns[key] = ev["event_id"]
                         if fake.sends == fake.drop_send:
+                            if fake.forget_on_drop:
+                                fake.txns.clear()
                             return
                         return self.reply(200, {"event_id": fake.txns[key]})
                     if len(p) == 7 and p[6] == "read_markers" and method == "POST":
@@ -156,11 +167,18 @@ class FakeSynapse:
                     if len(p) == 7 and p[6] == "messages" and method == "GET":
                         if user not in r["members"]:
                             return self.err(403, "M_FORBIDDEN")
-                        start = int(query.get("from") or 0)
                         limit = int(query.get("limit") or 10)
-                        chunk = r["events"][start:start + limit]
-                        out = {"chunk": chunk, "start": str(start)}
-                        if start + limit < len(r["events"]):
+                        evs = r["events"]
+                        if query.get("dir") == "b":
+                            end = int(query["from"]) if "from" in query else len(evs)
+                            begin = max(0, end - limit)
+                            out = {"chunk": evs[begin:end][::-1], "start": str(end)}
+                            if begin > 0:
+                                out["end"] = str(begin)
+                            return self.reply(200, out)
+                        start = int(query.get("from") or 0)
+                        out = {"chunk": evs[start:start + limit], "start": str(start)}
+                        if start + limit < len(evs):
                             out["end"] = str(start + limit)
                         return self.reply(200, out)
                 if path == "/_matrix/media/v3/upload" and method == "POST":

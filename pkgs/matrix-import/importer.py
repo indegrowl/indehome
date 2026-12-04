@@ -15,6 +15,7 @@ from state import State
 
 TAG = "org.indehome.import"
 PROGRESS_EVERY = 1000
+CHECK_PROGRESS_PAGES = 50
 _PLACEHOLDER_DELETED = {"📷 Photo not available", "🎥 Video not available",
                         "🎤 Voice message not available", "📎 File not available"}
 
@@ -23,13 +24,19 @@ def txn_id(room: str, source_id: str, part: str) -> str:
     return hashlib.sha256(f"{room}\0{source_id}\0{part}".encode()).hexdigest()
 
 
+class ImportFailed(Exception):
+    """An unexpected error during posting, named by type and source IDs only."""
+
+
 def start(client: Client, state: State) -> str:
-    """The unfinished room from the state, or a new one. Either way it is a direct chat for
-    both accounts and muted for both (all idempotent, so a rerun repairs a half-done start)."""
+    """The unfinished room from the state, or a new one. The room is recorded as soon as
+    createRoom returns; joining, m.direct and muting run on every start (all idempotent), so a
+    rerun repairs a half-done start. createRoom itself is never retried (see Client)."""
     room = state.room()
     if room is None:
         room = client.create_room()
         state.add_room(room)
+    client.join(room, "bhavana")
     client.set_direct(room)
     client.mute(room)
     return room
@@ -66,8 +73,45 @@ def _eta(seconds: float) -> str:
     return f"{minutes // 60}h{minutes % 60:02d}m"
 
 
+class _Rate:
+    """Rate and ETA over the interval since the last line, counting only the work done (not
+    what a resume skipped). Until a rate exists the line says "--" rather than a made-up ETA."""
+
+    def __init__(self, clock: Callable[[], float]):
+        self.clock = clock
+        self.t = clock()
+        self.done = 0
+        self.rate: float | None = None
+
+    def line(self, done: int, remaining: int) -> str:
+        now = self.clock()
+        dt, d = now - self.t, done - self.done
+        if dt > 0 and d > 0:
+            self.rate = d / dt
+        self.t, self.done = now, done
+        if self.rate is None:
+            return "--/s ETA --"
+        return f"{self.rate:.1f}/s ETA {_eta(remaining / self.rate)}"
+
+
 def _month(ts_ms: int) -> str:
     return time.strftime("%Y-%m", time.gmtime(ts_ms / 1000))
+
+
+def _reconcile(client: Client, state: State, room: str) -> tuple[str, str, str] | None:
+    """Records the room's newest event if it is ours and not recorded yet.
+
+    Sends go one at a time, so only the newest event can have been stored by Synapse without
+    its answer reaching us; an as_token request has no device, so Synapse remembers its
+    transaction IDs only in memory (lost on restart, cleared after ~30 minutes)."""
+    ev = client.last_event(room)
+    t = (ev or {}).get("content", {}).get(TAG)
+    if not isinstance(t, dict) or not t.get("id") or not t.get("part"):
+        return None
+    sid, part = str(t["id"]), str(t["part"])
+    if state.event(room, sid, part) is None:
+        state.record(room, sid, part, ev["event_id"])
+    return sid, part, ev["event_id"]
 
 
 def run(client: Client, state: State, room: str, messages: Iterable[Message], *, total: int,
@@ -76,22 +120,26 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
     """Posts every part not yet in the state, one at a time, in order.
 
     Returns the room's last imported event, or None when stop_after messages were posted
-    (or there was nothing at all). stop_after counts messages that needed a send this run.
+    or there were no messages. stop_after counts messages that needed a send this run.
     """
     last_event = None
     last_recorded = "none"
     posted = n = 0
-    mark_n, mark_t = 0, clock()
+    rate = _Rate(clock)
+    reconciled = False
     m = None
 
     def report():
-        nonlocal mark_n, mark_t
-        now = clock()
-        dt, done = now - mark_t, n - mark_n
-        rate = done / dt if dt > 0 else 0.0
-        eta = _eta((total - n) / rate) if rate > 0 else _eta(0)
-        progress(f"{n}/{total} {_month(m.ts)} {rate:.1f}/s ETA {eta}")
-        mark_n, mark_t = n, now
+        progress(f"{n}/{total} {_month(m.ts)} {rate.line(posted, total - n)}")
+
+    def send(who, etype, content, ts, sid, part):
+        def before_retry():
+            found = _reconcile(client, state, room)
+            return found[2] if found and found[:2] == (sid, part) else None
+        ev = client.send(room, who, etype, content, ts, txn_id(room, sid, part),
+                         before_retry=before_retry)
+        state.record(room, sid, part, ev)
+        return ev
 
     for m in messages:
         if stop_after is not None and posted >= stop_after:
@@ -101,31 +149,37 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
             + [f"reaction:{i}" for i in range(len(m.reactions))]
         have = {p: state.event(room, sid, p) for p in parts}
         if not all(have.values()):
-            posted += 1
             try:
-                mxc = _mxc(client, state, m) if not (have["msg"] and have.get("edit", True)) \
-                    else None
-                if not have["msg"]:
-                    reply = state.event(room, m.reply_to, "msg") if m.reply_to else None
-                    etype, content = message_event(m, mxc, reply)
-                    have["msg"] = client.send(room, m.sender, etype, content, m.ts,
-                                              txn_id(room, sid, "msg"))
-                    state.record(room, sid, "msg", have["msg"])
-                    last_recorded = sid
-                if m.edited_ts is not None and not have["edit"]:
-                    content = edit_content(m, have["msg"], mxc)
-                    have["edit"] = client.send(room, m.sender, "m.room.message", content,
-                                               m.edited_ts, txn_id(room, sid, "edit"))
-                    state.record(room, sid, "edit", have["edit"])
-                for i, r in enumerate(m.reactions):
-                    part = f"reaction:{i}"
-                    if not have[part]:
-                        content = reaction_content(have["msg"], r, i, m)
-                        have[part] = client.send(room, r.sender, "m.reaction", content,
-                                                 max(r.ts, m.ts), txn_id(room, sid, part))
-                        state.record(room, sid, part, have[part])
+                if not reconciled:
+                    reconciled = True
+                    _reconcile(client, state, room)
+                    have = {p: state.event(room, sid, p) for p in parts}
+                if not all(have.values()):
+                    posted += 1
+                    mxc = _mxc(client, state, m) \
+                        if not (have["msg"] and have.get("edit", True)) else None
+                    if not have["msg"]:
+                        reply = state.event(room, m.reply_to, "msg") if m.reply_to else None
+                        etype, content = message_event(m, mxc, reply)
+                        have["msg"] = send(m.sender, etype, content, m.ts, sid, "msg")
+                        last_recorded = sid
+                    if m.edited_ts is not None and not have["edit"]:
+                        content = edit_content(m, have["msg"], mxc)
+                        have["edit"] = send(m.sender, "m.room.message", content, m.edited_ts,
+                                            sid, "edit")
+                    for i, r in enumerate(m.reactions):
+                        part = f"reaction:{i}"
+                        if not have[part]:
+                            content = reaction_content(have["msg"], r, i, m)
+                            have[part] = send(r.sender, "m.reaction", content, max(r.ts, m.ts),
+                                              sid, part)
+            except UploadTooLarge:
+                raise
             except ServerError as e:
                 raise ServerError(f"{e} while posting {sid}; last recorded {last_recorded}") from None
+            except Exception as e:  # noqa: BLE001 - the message could quote data
+                raise ImportFailed(f"failed ({type(e).__name__}) while posting {sid}; "
+                                   f"last recorded {last_recorded}") from None
         last_recorded = sid
         last_event = have[parts[-1]]
         n += 1
@@ -136,9 +190,10 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
     return last_event
 
 
-def finish(client: Client, state: State, room: str, last_event: str) -> None:
+def finish(client: Client, state: State, room: str, last_event: str | None) -> None:
     client.unmute(room)
-    client.mark_read(room, last_event)
+    if last_event is not None:
+        client.mark_read(room, last_event)
     state.mark_finished(room)
 
 
@@ -155,15 +210,25 @@ def _placeholder(content: dict) -> str | None:
     return None
 
 
-def check(client: Client, state: State, room: str, expected: dict[str, int]) -> dict:
+def check(client: Client, state: State, room: str, expected: dict[str, int], *,
+          progress: Callable[[str], None] = print,
+          clock: Callable[[], float] = time.monotonic) -> dict:
     """Per source: messages the readers yield (expected), recorded in the state, and tagged
-    "msg" events found by paging the room as the owner. Plus duplicate tags and placeholders."""
+    "msg" events found by paging the room as the owner. Plus duplicate tags and placeholders.
+    Progress every CHECK_PROGRESS_PAGES pages, against the events the state recorded."""
+    total = state.db.execute("SELECT COUNT(*) FROM events WHERE room_id = ?", (room,)).fetchone()[0]
+    rate = _Rate(clock)
+    pages = events = 0
     seen: dict[tuple[str, str], int] = {}
     in_room: dict[str, int] = {}
     placeholders = {"view_once": 0, "deleted": 0}
     token = None
     while True:
         page = client.messages(room, "owner", token)
+        pages += 1
+        events += len(page.get("chunk", []))
+        if pages % CHECK_PROGRESS_PAGES == 0:
+            progress(f"checked {events}/{total} events {rate.line(events, max(0, total - events))}")
         for ev in page.get("chunk", []):
             content = ev.get("content") or {}
             t = content.get(TAG)

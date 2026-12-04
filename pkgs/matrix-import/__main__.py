@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from client import Client, ServerError, UploadTooLarge
-from importer import check, check_ok, finish, run, start
+from importer import ImportFailed, check, check_ok, finish, run, start
 from model import merge
 from state import State
 from telegram import UnknownSender, read_telegram, telegram_stats
@@ -71,16 +71,17 @@ def cmd_import(cfg: dict, args) -> int:
     limit = args.limit if args.limit is not None else cfg.get("limit")
     sources = _sources(cfg, limit)
     msgs = list(merge(sources["whatsapp"], sources["telegram"]))
+    print(f"read {len(msgs)} messages "
+          f"(whatsapp {len(sources['whatsapp'])}, telegram {len(sources['telegram'])})", flush=True)
     state = State(Path(cfg["state"]))
     if state.room() is None and _last_room(state) is not None:
         raise Fatal(f"room {_last_room(state)} is already finished; start from a fresh work folder")
     client = _client(cfg)
     room = start(client, state)
-    print(f"room {room}: {len(msgs)} messages "
-          f"(whatsapp {len(sources['whatsapp'])}, telegram {len(sources['telegram'])})", flush=True)
+    print(f"room {room}", flush=True)
     last = run(client, state, room, msgs, total=len(msgs), stop_after=args.stop_after,
                progress=lambda s: print(s, flush=True))
-    if last is None:
+    if last is None and msgs:
         print("stopped; run import again to continue")
         return 0
     finish(client, state, room, last)
@@ -95,7 +96,9 @@ def cmd_check(cfg: dict, args) -> int:
     room = _last_room(state)
     if room is None:
         raise Fatal("no room in the state yet")
-    res = check(_client(cfg), state, room, {k: len(v) for k, v in sources.items()})
+    print(f"read {sum(map(len, sources.values()))} messages", file=sys.stderr, flush=True)
+    res = check(_client(cfg), state, room, {k: len(v) for k, v in sources.items()},
+                progress=lambda s: print(s, file=sys.stderr, flush=True))
     print(json.dumps({"room": room, **res}, indent=2, sort_keys=True))
     ok = check_ok(res)
     if not ok:
@@ -120,7 +123,7 @@ def main(argv=None) -> int:
     try:
         cfg = _load(args.config)
         return {"measure": cmd_measure, "import": cmd_import, "check": cmd_check}[args.cmd](cfg, args)
-    except (Fatal, ServerError) as e:
+    except (Fatal, ServerError, ImportFailed) as e:
         msg = str(e)
     except UploadTooLarge as e:
         msg = f"file over the upload limit in {e}"
