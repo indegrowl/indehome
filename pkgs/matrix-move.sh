@@ -8,6 +8,8 @@
 #                                is added to the media store, Synapse starts. Needs a snapshot and
 #                                Synapse stopped; a failed restore leaves Synapse stopped.
 #   matrix-move rollback         stop Synapse, restore the snapshot, start Synapse.
+# apply leaves a marker ($DIR/applied) that only a successful rollback removes; snapshot refuses
+# while it is there, so the way back is never replaced by a built database.
 # Every long step shows progress and the time remaining on stderr (pv, rsync). Nothing here
 # prints database contents.
 # Env (set by the Nix wrapper; overridden in tests): MATRIX_MOVE_DIR (default /var/lib/matrix-move),
@@ -18,6 +20,10 @@ DIR=${MATRIX_MOVE_DIR:-/var/lib/matrix-move}
 MEDIA=${MATRIX_MOVE_MEDIA:-/var/lib/matrix-synapse/media_store}
 KEY=${MATRIX_MOVE_KEY:-/var/lib/matrix-synapse/homeserver.signing.key}
 DB=matrix-synapse
+# Bytes of every table (with its TOAST data, without indexes): about what pg_dump -Z0 writes.
+TABLES_SIZE="SELECT coalesce(sum(pg_table_size(c.oid)), 0)::bigint FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relkind IN ('r', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
 
 log() { echo "matrix-move: $*" >&2; }
 die() { log "$*"; exit 1; }
@@ -37,13 +43,16 @@ restore() {
 }
 
 snapshot() {
+  # After an apply the database is the build's: a snapshot now would replace the way back.
+  [ ! -e "$DIR/applied" ] || die "a build is applied; run 'matrix-move rollback' first"
   install -d -m 0700 "$DIR"
   log "stopping Synapse (it stays stopped until apply or rollback)"
   systemctl stop matrix-synapse
   local size
-  size=$(as_postgres psql -tA -c "SELECT pg_database_size('$DB')")
-  log "dumping database $DB (about $size bytes before compression)"
-  as_postgres pg_dump -Fc "$DB" | pv -f -s "$size" > "$DIR/snapshot.dump.new"
+  # Uncompressed (-Z0), so the dump's size is close to the tables' data and the ETA holds.
+  size=$(as_postgres psql -tA -d "$DB" -c "$TABLES_SIZE")
+  log "dumping database $DB (about $size bytes)"
+  as_postgres pg_dump -Fc -Z0 "$DB" | pv -f -s "$size" > "$DIR/snapshot.dump.new"
   mv "$DIR/snapshot.dump.new" "$DIR/snapshot.dump"
   install -m 0600 "$KEY" "$DIR/signing.key"
   if [ -d "$MEDIA" ]; then
@@ -60,6 +69,8 @@ apply() {
   if systemctl is-active --quiet matrix-synapse; then die "Synapse is running: run 'matrix-move snapshot' first"; fi
   [ -d "$build/media_store" ] || die "$build/media_store is missing"
   pg_restore --list "$build/build.dump" > /dev/null || die "$build/build.dump is not a readable dump"
+  # From here the database may be the build's (even half of it), until a rollback succeeds.
+  : > "$DIR/applied"
   restore "$build/build.dump" || die "restore failed; run 'matrix-move rollback'"
   log "adding the build's media files (existing files are never replaced or deleted)"
   install -d "$MEDIA"
@@ -76,6 +87,7 @@ rollback() {
   log "stopping Synapse"
   systemctl stop matrix-synapse
   restore "$DIR/snapshot.dump" || die "rollback restore failed; Synapse stays stopped"
+  rm -f "$DIR/applied"
   log "starting Synapse"
   systemctl start matrix-synapse
   log "rolled back to the snapshot (media added by apply stays, unreferenced)"

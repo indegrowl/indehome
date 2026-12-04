@@ -167,6 +167,15 @@ pkgs.testers.runNixOSTest {
         laptop.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
         laptop.wait_until_succeeds("curl -fsS http://127.0.0.1:8091/health", timeout=timedelta(seconds=60))
 
+    # The same query as matrix-move's TABLES_SIZE.
+    TABLES_SIZE = ("SELECT coalesce(sum(pg_table_size(c.oid)), 0)::bigint FROM pg_class c"
+                   " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                   " WHERE c.relkind IN ('r', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema')")
+
+    def last_percent(node, log="/tmp/move.log"):
+        """Where pv's bar ended in `log` (holding one pv run)."""
+        return int(node.succeed(f"tr '\\r' '\\n' < {log} | grep -o '[0-9]*%' | tail -n 1 | tr -d %").strip() or "0")
+
     def synapse_store_path(node):
         return node.succeed("systemctl show -p ExecStart --value matrix-synapse.service | grep -o '/nix/store/[a-z0-9]*-matrix-synapse-[0-9.]*' | head -1").strip()
 
@@ -186,6 +195,7 @@ pkgs.testers.runNixOSTest {
            {"msgtype": "m.text", "body": "before the snapshot"}, tok_i)
         laptop.succeed("matrix-move snapshot 2>/tmp/move.log")
         print(laptop.succeed("cat /tmp/move.log"))
+        print(f"snapshot dump progress ended at {last_percent(laptop)}%")
         laptop.fail("systemctl is-active matrix-synapse.service")
         laptop.succeed("systemctl is-active matrix-authentication-service.service")  # MAS untouched
         laptop.succeed("test -s /var/lib/matrix-move/snapshot.dump -a -s /var/lib/matrix-move/signing.key -a -e /var/lib/matrix-move/media.list")
@@ -248,16 +258,23 @@ pkgs.testers.runNixOSTest {
         build.succeed("systemctl stop matrix-synapse.service")
         build.succeed(
             "mkdir -p /tmp/shared/build",
-            "runuser -u postgres -- pg_dump -Fc matrix-synapse > /tmp/shared/build/build.dump",
+            # As matrix-move does it: uncompressed, pv sized by the tables' data, so the ETA holds.
+            f"size=$(runuser -u postgres -- psql -tA -d matrix-synapse -c {shlex.quote(TABLES_SIZE)})"
+            " && runuser -u postgres -- pg_dump -Fc -Z0 matrix-synapse | pv -f -s $size > /tmp/shared/build/build.dump 2>/tmp/dump.log",
             "cp -r /work/media_store /tmp/shared/build/",  # (-r: the shared dir cannot take ownership)
         )
         build.succeed("find /tmp/shared/build/media_store -type f | grep -q .")
+        print(f"build dump progress ended at {last_percent(build, '/tmp/dump.log')}%")
 
     with subtest("moved_db_works_with_mas"):
         laptop.succeed("find /var/lib/matrix-synapse/media_store -type f 2>/dev/null | sort > /tmp/media-before")
         laptop.succeed("matrix-move apply /tmp/shared/build 2>/tmp/move.log")
         print(laptop.succeed("cat /tmp/move.log"))
         laptop.succeed("grep -q '%' /tmp/move.log && grep -q 'to-chk=' /tmp/move.log")  # pv and rsync progress, on stderr
+        # The snapshot is the way back: no new one over an applied build.
+        out = laptop.fail("matrix-move snapshot 2>&1")
+        assert "a build is applied; run 'matrix-move rollback' first" in out, out
+        laptop.succeed("test -e /var/lib/matrix-move/applied")
         laptop.succeed("test -z \"$(find /var/lib/matrix-synapse/media_store ! -user matrix-synapse)\"")
         laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort | comm -23 /tmp/media-before - | wc -l | grep -qx 0")  # nothing deleted
         laptop_up()
@@ -292,6 +309,7 @@ pkgs.testers.runNixOSTest {
     with subtest("rollback_restores_snapshot"):
         laptop.succeed("matrix-move rollback 2>/tmp/move.log")
         print(laptop.succeed("cat /tmp/move.log"))
+        laptop.succeed("test ! -e /var/lib/matrix-move/applied")
         laptop_up()
         tok_i = token("indegrowl")
         rooms = joined(tok_i)

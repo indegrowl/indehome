@@ -110,6 +110,6 @@ in
       '';
     };
 
-    environment.systemPackages = [ matrixImport pkgs.curl ];
+    environment.systemPackages = [ matrixImport pkgs.curl pkgs.pv ]; # pv: the dump's progress
   };
 }

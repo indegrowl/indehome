@@ -9,13 +9,14 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 
 # Stubs: each logs "<name> <argv>" to $LOG. pg_dump writes a fake database; pv passes its file
 # (or stdin) through; pg_restore logs what it read on stdin (FAIL_RESTORE=1: fails a restore);
-# systemctl is-active says inactive unless SYNAPSE_ACTIVE=1; psql gives the database size.
+# systemctl is-active says inactive unless SYNAPSE_ACTIVE=1; psql gives 4242 for the sum of the
+# tables' sizes (pg_table_size) and 9999 for anything else (e.g. pg_database_size).
 mkdir "$W/bin"
 stub() { printf '#!/usr/bin/env bash\necho "%s $*" >> "$LOG"\n%s\n' "$1" "${2:-}" > "$W/bin/$1"; chmod +x "$W/bin/$1"; }
 stub systemctl '[ "$1" = is-active ] && { [ "${SYNAPSE_ACTIVE:-0}" = 1 ]; exit; }; exit 0'
 stub runuser 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
 stub pg_dump 'echo DATABASE-CONTENT-SECRET'
-stub psql 'echo 4242'
+stub psql 'case "$*" in *pg_table_size*) echo 4242 ;; *) echo 9999 ;; esac'
 stub pv 'f=""; for a; do f=$a; done; if [ -f "$f" ]; then cat "$f"; else cat; fi'
 stub pg_restore 'case " $* " in *" --list "*) exit 0 ;; esac; echo "pg_restore-stdin $(cat)" >> "$LOG"; [ "${FAIL_RESTORE:-0}" = 1 ] && exit 1; exit 0'
 stub dropdb
@@ -41,7 +42,7 @@ at() { grep -nF -- "$1" "$LOG" | head -n1 | cut -d: -f1 | grep . || echo 0; }
 
 setup snap
 out=$(bash "$SCRIPT" snapshot 2>&1); rc=$?
-stop=$(at 'systemctl stop matrix-synapse'); dump=$(at 'pg_dump -Fc matrix-synapse')
+stop=$(at 'systemctl stop matrix-synapse'); dump=$(at 'pg_dump -Fc -Z0 matrix-synapse')
 check snapshot_stops_and_dumps '[ $rc -eq 0 ] && [ "$stop" -gt 0 ] && [ "$dump" -gt "$stop" ] \
   && [ "$(cat $T/move/snapshot.dump)" = DATABASE-CONTENT-SECRET ] && [ "$(cat $T/move/signing.key)" = key ] \
   && [ "$(cat $T/move/media.list)" = "$(printf "local_content/ab/one\nlocal_content/ab/two")" ] \
@@ -76,6 +77,23 @@ rs=$(grep '^rsync' $LOG)
 check apply_never_deletes_media 'grep -q -- "--ignore-existing" <<<"$rs" && ! grep -q -- "--delete" <<<"$rs" \
   && grep -qF -- "$T/build/media_store/ $T/synapse/media_store/" <<<"$rs"'
 
+# A build is applied: snapshot must refuse (it would replace the way back with the built database),
+# before stopping Synapse or touching snapshot.dump. A successful rollback clears the marker.
+setup applied
+bash "$SCRIPT" snapshot >/dev/null 2>&1; bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1; : > "$LOG"
+before=$(cat "$T/move/snapshot.dump")
+out=$(bash "$SCRIPT" snapshot 2>&1); rc=$?
+check snapshot_refuses_while_applied '[ $rc -ne 0 ] && [ -e "$T/move/applied" ] \
+  && grep -qF "matrix-move: a build is applied; run '"'"'matrix-move rollback'"'"' first" <<<"$out" \
+  && ! grep -q "systemctl stop" $LOG && ! grep -q "^pg_dump" $LOG && [ "$(cat "$T/move/snapshot.dump")" = "$before" ]'
+bash "$SCRIPT" rollback >/dev/null 2>&1; rc=$?; : > "$LOG"
+bash "$SCRIPT" snapshot >/dev/null 2>&1; rc2=$?
+check rollback_clears_applied '[ $rc -eq 0 ] && [ ! -e "$T/move/applied" ] && [ $rc2 -eq 0 ] && grep -q "^pg_dump" $LOG'
+# A failed restore still counts as applied (the database may be half the build's).
+setup appliedfail
+bash "$SCRIPT" snapshot >/dev/null 2>&1; FAIL_RESTORE=1 bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1
+check failed_apply_marks_applied '[ -e "$T/move/applied" ] && ! bash "$SCRIPT" snapshot >/dev/null 2>&1'
+
 setup rollback
 bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
 out=$(bash "$SCRIPT" rollback 2>&1); rc=$?
@@ -84,7 +102,8 @@ check rollback_restores_snapshot '[ $rc -eq 0 ] && [ $(at "systemctl stop matrix
   && [ $(at "systemctl start matrix-synapse") -gt $(at "pg_restore-stdin") ] && ! grep -q "^rsync" $LOG'
 check rollback_never_prints_database '! grep -q DATABASE-CONTENT <<<"$out"'
 
-# Progress with an ETA on every long step: pv -s <bytes> after pg_dump (database size) and in
+# Progress with an ETA on every long step: pv -s <bytes> after an uncompressed pg_dump (-Z0, sized
+# by the sum of the tables' sizes, so the bar ends near 100%) and in
 # front of every pg_restore (the dump's size), and rsync with --info=progress2.
 setup eta
 bash "$SCRIPT" snapshot >/dev/null 2>&1
@@ -93,6 +112,7 @@ bash "$SCRIPT" rollback >/dev/null 2>&1
 restores=$(grep -c '^pg_restore-stdin' $LOG)
 pvs=$(grep -cE "^pv .*-s ($(stat -c %s $T/build/build.dump) $T/build/build.dump|$(stat -c %s $T/move/snapshot.dump) $T/move/snapshot.dump)\$" $LOG)
 check shows_eta '[ "$restores" -eq 2 ] && [ "$pvs" -eq 2 ] && grep -qE "^pv .*-s 4242( |\$)" $LOG \
+  && grep -q "^psql .*pg_table_size" $LOG && grep -q "^pg_dump -Fc -Z0 matrix-synapse\$" $LOG \
   && grep "^rsync" $LOG | grep -q -- "--info=progress2"'
 
 setup usage
