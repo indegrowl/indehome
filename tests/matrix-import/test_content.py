@@ -1,8 +1,8 @@
 import unittest
 
 import _path  # noqa: F401
-from content import (edit_content, message_event, reaction_content, tag,
-                     telegram_entities_to_html, whatsapp_markup_to_html)
+from content import (CONTENT_LIMIT, content_size, edit_content, message_event,
+                     reaction_content, tag, telegram_entities_to_html, whatsapp_markup_to_html)
 from model import Media, Message, Reaction
 
 MXC = "mxc://example.org/abc"
@@ -200,6 +200,34 @@ class ContentTests(unittest.TestCase):
         self.assertEqual((c["msgtype"], c["body"]), ("m.text", "* cap"))
         self.assertNotIn("url", c)
         self.assertEqual(c["m.new_content"]["msgtype"], "m.image")
+
+    def test_content_size_is_utf8_json(self):
+        self.assertEqual(content_size({"body": "é"}), len('{"body":"é"}'.encode()))
+        self.assertEqual(CONTENT_LIMIT, 60_000)
+
+    def test_big_edit_drops_the_outer_formatting_first(self):
+        # An edit carries the text up to four times; Synapse refuses an event over 65,536 bytes.
+        m = msg(text="a" * 12_000, html="<em>" + "b" * 20_000 + "</em>", edited_ts=2000)
+        c = edit_content(m, "$o")
+        self.assertLessEqual(content_size(c), CONTENT_LIMIT)
+        self.assertNotIn("formatted_body", c)
+        self.assertNotIn("format", c)
+        self.assertEqual(c["body"], "* " + "a" * 12_000)
+        self.assertEqual(c["m.new_content"]["formatted_body"], m.html)
+
+    def test_bigger_edit_drops_the_new_formatting_too(self):
+        m = msg(text="a" * 25_000, html="<em>" + "b" * 25_000 + "</em>", edited_ts=2000)
+        c = edit_content(m, "$o")
+        self.assertLessEqual(content_size(c), CONTENT_LIMIT)
+        self.assertNotIn("formatted_body", c)
+        self.assertNotIn("formatted_body", c["m.new_content"])
+        self.assertNotIn("format", c["m.new_content"])
+        self.assertEqual(c["m.new_content"]["body"], "a" * 25_000)
+
+    def test_small_edit_keeps_its_formatting(self):
+        m = msg(html="<em>hello</em>", edited_ts=2000)
+        c = edit_content(m, "$o")
+        self.assertEqual(c["formatted_body"], "* <em>hello</em>")
 
     def test_tag_present(self):
         m = msg()

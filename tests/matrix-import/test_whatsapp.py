@@ -84,6 +84,19 @@ class WhatsAppTests(unittest.TestCase):
         self.assertIsNone(self.m(1, "K1").edited_ts)
         self.assertIsNone(self.m(1, "K1").reply_to)
 
+    def test_duplicate_reactions_keep_the_earliest(self):
+        db = sqlite3.connect(self.db)
+        db.execute("INSERT INTO message_add_on VALUES (90,1,1,'A90',2,6500,56)")
+        db.execute("INSERT INTO message_add_on_reaction VALUES (90,'👍',6500)")
+        db.execute("INSERT INTO message_add_on VALUES (91,1,1,'A91',2,9000,56)")
+        db.execute("INSERT INTO message_add_on_reaction VALUES (91,'👍',9000)")
+        db.commit()
+        db.close()
+        m = {x.source_id: x for x in read_whatsapp(self.db, self.root, self.chats)}["whatsapp:1:K2"]
+        self.assertEqual(m.reactions, (Reaction("owner", "👍", 6500),))
+        self.assertEqual(m.dup_reactions, 2)
+        self.assertEqual(self.m(1, "K2").dup_reactions, 0)
+
     def test_calls_location_contact_poll(self):
         c = self.m(1, "K10")
         self.assertEqual((c.kind, c.sender, c.call),

@@ -1,10 +1,19 @@
 """Matrix event contents for imported messages. Never logs message text."""
 import html as _html
+import json
 import re
 
 from model import Message, Reaction
 
 HTML = "org.matrix.custom.html"
+# Synapse refuses an event over 65,536 bytes (MAX_PDU_SIZE: the whole signed event). The content
+# stays under this, leaving room for the rest (IDs, hashes, signatures, auth events).
+CONTENT_LIMIT = 60_000
+
+
+def content_size(c: dict) -> int:
+    """Bytes of the content as Synapse encodes it (compact UTF-8 JSON)."""
+    return len(json.dumps(c, ensure_ascii=False, separators=(",", ":")).encode())
 
 _TG_TAGS = {
     "bold": "strong", "italic": "em", "underline": "u",
@@ -200,6 +209,14 @@ def edit_content(m: Message, original_event: str,
         c["format"] = HTML
         c["formatted_body"] = "* " + new["formatted_body"]
     c.update(tag(m, "edit"))
+    # An edit carries the text up to four times. Too big: the fallback (what old clients show)
+    # goes plain first, then the new content too. Still too big: the pre-flight refuses it.
+    if content_size(c) > CONTENT_LIMIT:
+        c.pop("format", None)
+        c.pop("formatted_body", None)
+    if content_size(c) > CONTENT_LIMIT:
+        new.pop("format", None)
+        new.pop("formatted_body", None)
     return c
 
 

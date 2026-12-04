@@ -1,7 +1,7 @@
 import unittest
 
 import _path  # noqa: F401
-from model import Message, merge
+from model import Message, Reaction, dedupe_reactions, merge
 
 
 def msg(source, ts, seq, sid=None):
@@ -24,6 +24,18 @@ class MergeTests(unittest.TestCase):
         a = [msg("whatsapp", t, i) for i, t in enumerate([1, 4, 7])]
         b = [msg("telegram", t, i) for i, t in enumerate([2, 3, 9])]
         self.assertEqual([m.ts for m in merge(a, b)], [1, 2, 3, 4, 7, 9])
+
+
+class ReactionTests(unittest.TestCase):
+    def test_dedupe_keeps_the_earliest_in_place(self):
+        # Synapse refuses a second annotation with the same sender and key (M_DUPLICATE_ANNOTATION)
+        rs = [Reaction("owner", "👍", 50), Reaction("bhavana", "👍", 40),
+              Reaction("owner", "❤", 30), Reaction("owner", "👍", 10), Reaction("owner", "👍", 10)]
+        kept, removed = dedupe_reactions(rs)
+        self.assertEqual(kept, (Reaction("bhavana", "👍", 40), Reaction("owner", "❤", 30),
+                                Reaction("owner", "👍", 10)))
+        self.assertEqual(removed, 2)
+        self.assertEqual(dedupe_reactions([]), ((), 0))
 
 
 if __name__ == "__main__":

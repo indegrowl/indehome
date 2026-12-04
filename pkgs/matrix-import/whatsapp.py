@@ -9,7 +9,7 @@ from typing import Iterator
 from urllib.parse import quote
 
 from content import whatsapp_markup_to_html
-from model import Media, Message, Reaction, sort_key
+from model import Media, Message, Reaction, dedupe_reactions, sort_key
 
 _MEDIA_TYPES = {1: "image", 2: "audio", 3: "video", 9: "file", 13: "video", 20: "sticker"}
 _VIEW_ONCE = {42: "image", 43: "video", 82: "voice"}
@@ -138,9 +138,11 @@ def _convert(r, d: _Data, media_root: Path):
     reply = None
     if q and q[0] in d.chat_n and q[1]:
         reply = f"whatsapp:{d.chat_n[q[0]]}:{q[1]}"
+    reactions, dups = dedupe_reactions(d.reactions.get(mid, ()))
     return Message(**base, kind=kind, text=text, html=html, media=media, reply_to=reply,
-                   reactions=tuple(d.reactions.get(mid, ())), edited_ts=d.edits.get(mid),
-                   forwarded_from="" if mid in d.forwarded else None, call=call), None
+                   reactions=reactions, edited_ts=d.edits.get(mid),
+                   forwarded_from="" if mid in d.forwarded else None, call=call,
+                   dup_reactions=dups), None
 
 
 def _rows(db: Path, media_root: Path, chats: list[str]):

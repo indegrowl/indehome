@@ -76,6 +76,31 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(m.reactions, (Reaction("owner", "👍", 1020 * 1000),))
         self.assertIsNone(self.msgs[1].forwarded_from)
 
+    def write_export(self, *msgs):
+        d = self.dir / "custom"
+        d.mkdir()
+        (d / "result.json").write_text(json.dumps({"messages": [
+            {"id": i, "type": "message", "date_unixtime": str(1000 + i), "from_id": "user111",
+             "text_entities": [{"type": "plain", "text": "SECRET-x"}], **kw}
+            for i, kw in enumerate(msgs, 1)]}))
+        return {m.seq: m for m in read_telegram(d, self.people)}
+
+    def test_duplicate_reactions_keep_the_earliest(self):
+        msgs = self.write_export({"reactions": [
+            {"type": "emoji", "emoji": "👍", "recent": [
+                {"from_id": "user111", "date_unixtime": "3000"},
+                {"from_id": "user222", "date_unixtime": "2500"},
+                {"from_id": "user111", "date_unixtime": "2000"}]}]})
+        self.assertEqual(msgs[1].reactions, (Reaction("bhavana", "👍", 2500 * 1000),
+                                             Reaction("owner", "👍", 2000 * 1000)))
+        self.assertEqual(msgs[1].dup_reactions, 1)
+        self.assertEqual(self.msgs[2].dup_reactions, 0)
+
+    def test_forward_without_a_name_is_still_a_forward(self):
+        msgs = self.write_export({"forwarded_from": None}, {})
+        self.assertEqual(msgs[1].forwarded_from, "")
+        self.assertIsNone(msgs[2].forwarded_from)
+
     def test_reaction_iso_date_uses_message_offset(self):
         # message 2: local date is +05:30 from its unixtime; reaction local 05:47:00
         self.assertEqual(self.msgs[2].reactions[0].ts, 1020 * 1000)

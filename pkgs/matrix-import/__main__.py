@@ -1,7 +1,7 @@
 """matrix-import: builds the Matrix room from the chat exports (inside the build VM).
 
-    matrix-import measure                         counts, media size, free space
-    matrix-import import [--limit N] [--stop-after N]   post (rerun resumes)
+    matrix-import measure                         counts, pre-flight, media size, space
+    matrix-import import [--limit N] [--stop-after N]   pre-flight, then post (rerun resumes)
     matrix-import check [--limit N]               counts and duplicates; exits 1 on a mismatch
 
 Reads /work/config.json (or --config). Output and errors carry counts, months, source IDs and
@@ -14,14 +14,21 @@ import shutil
 import sys
 from pathlib import Path
 
-from client import Client, ServerError, UploadTooLarge
-from importer import ImportFailed, check, check_ok, finish, run, start
+from client import MAX_UPLOAD, Client, ServerError, UploadTooLarge
+from importer import ImportFailed, check, check_ok, finish, preflight, run, start
 from model import merge
 from state import State
 from telegram import UnknownSender, read_telegram, telegram_stats
 from whatsapp import read_whatsapp, whatsapp_stats
 
 DEFAULT_CONFIG = "/work/config.json"
+# config.json's keys each command needs (dotted: nested).
+_SOURCE_KEYS = ("state", "telegram.export", "telegram.people",
+                "whatsapp.db", "whatsapp.media_root", "whatsapp.chats")
+_SERVER_KEYS = ("homeserver", "as_token_file")
+# The space estimate's database: about 1 KB per event part (without media), twice (the database
+# and its dump).
+DB_BYTES_PER_PART = 1024
 
 
 class Fatal(Exception):
@@ -31,6 +38,18 @@ class Fatal(Exception):
 def _load(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def _require(cfg, keys) -> None:
+    """Names a missing key (never a value)."""
+    if not isinstance(cfg, dict):
+        raise Fatal("config: not a JSON object")
+    for key in keys:
+        node = cfg
+        for k in key.split("."):
+            if not isinstance(node, dict) or k not in node:
+                raise Fatal(f"config: missing key {key}")
+            node = node[k]
 
 
 def _wa_args(cfg: dict):
@@ -55,24 +74,56 @@ def _last_room(state: State) -> str | None:
     return row[0] if row else None
 
 
+def _tree_bytes(d: Path) -> int:
+    return sum(p.stat().st_size for p in d.rglob("*") if p.is_file()) if d.is_dir() else 0
+
+
 def cmd_measure(cfg: dict, args) -> int:
+    _require(cfg, _SOURCE_KEYS)
     tg = telegram_stats(Path(cfg["telegram"]["export"]))
     wa = whatsapp_stats(*_wa_args(cfg))
+    sources = _sources(cfg, None)
+    pf = preflight(list(merge(sources["whatsapp"], sources["telegram"])), MAX_UPLOAD)
     work = Path(cfg["state"]).parent
+    media = tg["media_bytes"] + wa["media_bytes"]
+    seed = _tree_bytes(work / "media_store_seed")
     out = {"telegram": {"messages": sum(tg["kinds"].values()), **tg},
            "whatsapp": {"messages": sum(wa["kinds"].values()), **wa},
-           "media_bytes": tg["media_bytes"] + wa["media_bytes"],
+           "preflight": {k: len(v) if isinstance(v, list) else v for k, v in pf.items()},
+           "media_bytes": media,
+           "space_needed_estimate": {
+               "bytes": 2 * media + seed + 2 * DB_BYTES_PER_PART * pf["event_parts"],
+               "seed_media_bytes": seed,
+               "how": "an estimate: 2 x media (the VM's store and the dump's copy) + the seed "
+                      "media + 2 x the database (about 1 KB per event part, and its dump)"},
            "free_bytes": shutil.disk_usage(work).free}
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 
 
+def _preflight_or_stop(msgs: list) -> None:
+    """The build's hard stops, found before anything is posted: counts and source IDs only."""
+    pf = preflight(msgs, MAX_UPLOAD)
+    print(f"pre-flight: {pf['event_parts']} event parts, "
+          f"{pf['duplicate_reactions_removed']} repeated reactions dropped", flush=True)
+    over, big, dup = pf["parts_over_limit"], pf["files_over_limit"], pf["duplicate_source_ids"]
+    for label, ids in (("part over the size limit", over), ("file over the upload limit", big),
+                       ("duplicate source ID", dup)):
+        for i in ids:
+            print(f"{label}: {i}", flush=True)
+    if over or big or dup:
+        raise Fatal(f"pre-flight failed: {len(over)} parts over the size limit, "
+                    f"{len(big)} files over the upload limit, {len(dup)} duplicate source IDs")
+
+
 def cmd_import(cfg: dict, args) -> int:
+    _require(cfg, _SOURCE_KEYS + _SERVER_KEYS)
     limit = args.limit if args.limit is not None else cfg.get("limit")
     sources = _sources(cfg, limit)
     msgs = list(merge(sources["whatsapp"], sources["telegram"]))
     print(f"read {len(msgs)} messages "
           f"(whatsapp {len(sources['whatsapp'])}, telegram {len(sources['telegram'])})", flush=True)
+    _preflight_or_stop(msgs)
     state = State(Path(cfg["state"]))
     if state.room() is None and _last_room(state) is not None:
         raise Fatal(f"room {_last_room(state)} is already finished; start from a fresh work folder")
@@ -90,6 +141,7 @@ def cmd_import(cfg: dict, args) -> int:
 
 
 def cmd_check(cfg: dict, args) -> int:
+    _require(cfg, _SOURCE_KEYS + _SERVER_KEYS)
     limit = args.limit if args.limit is not None else cfg.get("limit")
     sources = _sources(cfg, limit)
     state = State(Path(cfg["state"]))

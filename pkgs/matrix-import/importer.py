@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from client import Client, ServerError, UploadTooLarge
-from content import edit_content, message_event, reaction_content
+from content import CONTENT_LIMIT, content_size, edit_content, message_event, reaction_content
 from model import Message
 from state import State
 
@@ -210,6 +210,42 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
     if m is not None and n % PROGRESS_EVERY:
         report()
     return last_event
+
+
+# Stand-ins as long as the real ones (or longer) for sizing contents without a server.
+_SIZE_EVENT = "$" + "x" * 43
+_SIZE_MXC = "mxc://" + "x" * 64 + "/" + "x" * 32
+
+
+def preflight(messages: list[Message], max_upload: int) -> dict:
+    """What would stop the build, found before anything is posted (no network): every part's
+    content built as run() builds it, parts over CONTENT_LIMIT (after an edit's fallback went
+    plain), files over max_upload, source IDs seen twice; plus the parts in all and the repeated
+    reactions the readers dropped. Lists carry source IDs (and part names) only."""
+    ids: dict[str, int] = {}
+    over, big = [], []
+    parts = dups = 0
+    for m in messages:
+        sid = m.source_id
+        ids[sid] = ids.get(sid, 0) + 1
+        dups += m.dup_reactions
+        md = m.media
+        mxc = None
+        if md is not None and not md.missing and md.path is not None:
+            mxc = _SIZE_MXC
+            size = md.size if md.size is not None else Path(md.path).stat().st_size
+            if size > max_upload:
+                big.append(sid)
+        contents = [("msg", message_event(m, mxc, _SIZE_EVENT if m.reply_to else None)[1])]
+        if m.edited_ts is not None:
+            contents.append(("edit", edit_content(m, _SIZE_EVENT, mxc)))
+        contents += [(f"reaction:{i}", reaction_content(_SIZE_EVENT, r, i, m))
+                     for i, r in enumerate(m.reactions)]
+        parts += len(contents)
+        over += [f"{sid} {part}" for part, c in contents if content_size(c) > CONTENT_LIMIT]
+    return {"event_parts": parts, "duplicate_reactions_removed": dups,
+            "parts_over_limit": over, "files_over_limit": big,
+            "duplicate_source_ids": sorted(i for i, n in ids.items() if n > 1)}
 
 
 def finish(client: Client, state: State, room: str, last_event: str | None) -> None:

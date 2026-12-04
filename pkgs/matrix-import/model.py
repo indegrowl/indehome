@@ -41,6 +41,20 @@ class Message:
     edited_ts: int | None = None
     forwarded_from: str | None = None   # a name, "" if unknown, None if not forwarded
     call: dict | None = None            # {"video": bool, "duration_s": int, "missed": bool}
+    dup_reactions: int = 0              # repeated reactions the reader dropped (dedupe_reactions)
+
+
+def dedupe_reactions(rs: Iterable[Reaction]) -> tuple[tuple[Reaction, ...], int]:
+    """One reaction per (sender, key): Synapse refuses a second annotation with the same sender
+    and key on an event (400 M_DUPLICATE_ANNOTATION), which would stop the build. Keeps the
+    earliest (the first of equal times), in its place; returns (kept, how many were dropped)."""
+    rs = list(rs)
+    best: dict[tuple[str, str], int] = {}
+    for i, r in enumerate(rs):
+        k = (r.sender, r.key)
+        if k not in best or r.ts < rs[best[k]].ts:
+            best[k] = i
+    return tuple(rs[i] for i in sorted(best.values())), len(rs) - len(best)
 
 
 SOURCE_RANK = {"whatsapp": 0, "telegram": 1}

@@ -32,9 +32,13 @@ def _q(s: str) -> str:
     return quote(s, safe="")
 
 
+# Synapse's max_upload_size (modules/matrix-synapse-common.nix: 512M on the laptop and the build).
+MAX_UPLOAD = 512 * 2**20
+
+
 class Client:
     def __init__(self, base_url: str, as_token: str, *, retries: int = 8, sleep=time.sleep,
-                 max_upload: int = 512 * 2**20, timeout: float = 300):
+                 max_upload: int = MAX_UPLOAD, timeout: float = 300):
         self.base = base_url.rstrip("/")
         self.token = as_token
         self.retries = retries

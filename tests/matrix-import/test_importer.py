@@ -11,8 +11,8 @@ import fake_synapse
 from client import Client, ServerError, UploadTooLarge
 from fake_synapse import FakeSynapse
 from fixtures import make_msgstore, make_telegram_export
-from importer import ImportFailed, check, check_ok, finish, run, start, txn_id
-from model import Media, Message, merge
+from importer import ImportFailed, check, check_ok, finish, preflight, run, start, txn_id
+from model import Media, Message, Reaction, merge
 from state import State
 from telegram import read_telegram
 from whatsapp import read_whatsapp
@@ -462,6 +462,38 @@ class ImportTests(Base):
         ])
 
 
+class PreflightTests(Base):
+    def test_fixtures_pass(self):
+        msgs = self.messages()
+        res = preflight(msgs, 512 * 2**20)
+        parts = sum(1 + (m.edited_ts is not None) + len(m.reactions) for m in msgs)
+        self.assertEqual(res, {"event_parts": parts, "duplicate_reactions_removed": 0,
+                               "parts_over_limit": [], "files_over_limit": [],
+                               "duplicate_source_ids": []})
+
+    def test_finds_every_hard_stop(self):
+        big = self.dir / "big.bin"
+        big.write_bytes(b"x" * 11)
+
+        def m(i, **kw):
+            return Message(**{"source": "telegram", "source_id": f"telegram:{i}", "seq": i,
+                              "sender": "owner", "ts": i, "kind": "text", "text": "SECRET-t", **kw})
+        msgs = [
+            m(1, text="SECRET-" + "a" * 70_000),                        # a message over the limit
+            m(2, text="SECRET-" + "a" * 31_000, edited_ts=5),           # its edit is (twice the text)
+            m(3, kind="media", media=Media(kind="file", path=big, mimetype=None, name="SECRET-n",
+                                           size=11, width=None, height=None, duration_ms=None,
+                                           missing=None)),
+            m(4, reactions=(Reaction("owner", "👍", 4),), dup_reactions=2),
+            m(4), m(5),
+        ]
+        res = preflight(msgs, 10)
+        self.assertEqual(res, {"event_parts": 8, "duplicate_reactions_removed": 2,
+                               "parts_over_limit": ["telegram:1 msg", "telegram:2 edit"],
+                               "files_over_limit": ["telegram:3"],
+                               "duplicate_source_ids": ["telegram:4"]})
+
+
 class StubClient:
     """Answers sends with $e<seq> (the progress tests need no HTTP)."""
     max_upload = 100
@@ -574,6 +606,52 @@ class CliTests(Base):
         self.fake.inject(room, OWNER, "m.room.message", dup)
         p = self.cli(cfg, "check")
         self.assertEqual(p.returncode, 1)
+
+    def test_measure_reports_preflight_and_space(self):
+        cfg = self.config()
+        seed = self.dir / "media_store_seed" / "local_content"
+        seed.mkdir(parents=True)
+        (seed / "f").write_bytes(b"s" * 1000)
+        p = self.cli(cfg, "measure")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        msgs = self.messages()
+        parts = sum(1 + (m.edited_ts is not None) + len(m.reactions) for m in msgs)
+        self.assertEqual(out["preflight"], {"event_parts": parts, "duplicate_reactions_removed": 0,
+                                            "parts_over_limit": 0, "files_over_limit": 0,
+                                            "duplicate_source_ids": 0})
+        self.assertEqual(out["space_needed_estimate"]["seed_media_bytes"], 1000)
+        self.assertEqual(out["space_needed_estimate"]["bytes"],
+                         2 * out["media_bytes"] + 1000 + 2 * 1024 * parts)
+        self.assertIn("free_bytes", out)
+
+    def test_import_refuses_on_preflight(self):
+        cfg = self.config()
+        export = self.dir / "telegram" / "result.json"
+        data = json.loads(export.read_text())
+        data["messages"].append({"id": 900, "type": "message", "date_unixtime": "5000",
+                                 "from_id": "user111", "text": "SECRET-" + "a" * 70_000})
+        export.write_text(json.dumps(data))
+        p = self.cli(cfg, "import")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("telegram:900 msg", p.stdout)
+        self.assertEqual(p.stderr.strip().splitlines(),
+                         ["matrix-import: pre-flight failed: 1 parts over the size limit, "
+                          "0 files over the upload limit, 0 duplicate source IDs"])
+        self.assertEqual(self.fake.of("POST", "/createRoom"), [])
+        self.assertFalse((self.dir / "cli-state.sqlite").exists())
+        p = self.cli(cfg, "measure")
+        self.assertEqual(json.loads(p.stdout)["preflight"]["parts_over_limit"], 1)
+
+    def test_missing_config_key_is_named(self):
+        cfg = self.config()
+        data = json.loads(cfg.read_text())
+        del data["whatsapp"]["chats"]
+        cfg.write_text(json.dumps(data))
+        for cmd in ("measure", "import", "check"):
+            p = self.cli(cfg, cmd)
+            self.assertEqual(p.returncode, 2)
+            self.assertEqual(p.stderr.strip(), "matrix-import: config: missing key whatsapp.chats")
 
     def test_limit(self):
         cfg = self.config(limit=3)

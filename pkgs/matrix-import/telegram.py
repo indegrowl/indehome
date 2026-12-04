@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Iterator
 
 from content import telegram_entities_to_html
-from model import Media, Message, Reaction, sort_key
+from model import Media, Message, Reaction, dedupe_reactions, sort_key
 
 _EXT_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
              ".webp": "image/webp", ".webm": "video/webm"}
@@ -113,8 +113,8 @@ def _convert(raw: dict, export: Path, people: dict | None):
     sid = f"telegram:{raw['id']}"
 
     def who(key):
-        if people is None:
-            return "owner"
+        if people is None:  # (stats: no mapping; the raw ID keeps senders apart)
+            return str(key)
         if key not in people:
             raise UnknownSender(sid)
         return people[key]
@@ -143,7 +143,7 @@ def _convert(raw: dict, export: Path, people: dict | None):
             kind = "media"
         elif fallback is not None:
             text, html = fallback, None
-    reactions = tuple(
+    reactions, dups = dedupe_reactions(
         Reaction(who(r["from_id"]), rx.get("emoji", ""), _react_ms(r, raw))
         for rx in raw.get("reactions") or [] if rx.get("type", "emoji") == "emoji"
         for r in rx.get("recent") or [])
@@ -154,7 +154,9 @@ def _convert(raw: dict, export: Path, people: dict | None):
     return Message(**base, sender=sender, kind=kind, text=text, html=html, media=media,
                    reply_to=None if reply is None else f"telegram:{reply}",
                    reactions=reactions, edited_ts=None if edited is None else _ms(edited),
-                   forwarded_from=raw.get("forwarded_from")), None
+                   # a forward from a hidden account has "forwarded_from": null: still a forward
+                   forwarded_from=(raw["forwarded_from"] or "") if "forwarded_from" in raw else None,
+                   dup_reactions=dups), None
 
 
 def read_telegram(export: Path, people: dict[str, str]) -> Iterator[Message]:
