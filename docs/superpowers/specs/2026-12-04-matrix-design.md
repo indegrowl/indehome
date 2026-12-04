@@ -128,7 +128,9 @@ Phase 2 gets its own plan after phase 1 is built and the owner's first export is
 - **Before the run:** measure the export (messages, media size) and check the space; the SSD keeps about 177 GB free and Drive has 5 TB, expected fine at a few GB.
 
 ### WhatsApp
-- **Order matters:** Matrix shows a room in the order messages were added, so the WhatsApp history is imported first, then Telegram, in one run on handover day. **(Claude's call)** A small notice can mark where the chat moved to Telegram. **(proposal)**
+- **Bhavana used two WhatsApp numbers (owner, 2026-12-04)**, and the chats overlap in time: one runs Aug 2022 – Oct 2023 (26,056 messages), the other Feb 2023 – Nov 2026 (18,803, still in use). The Telegram chat overlaps both too.
+- **Order matters:** Matrix shows a room in the order messages were added, so the importer **merges all sources (both WhatsApp chats and Telegram) into one stream sorted by original time** and posts it in one run on handover day. **(Claude's call)** Each message can carry a small marker of where it came from (WhatsApp / Telegram). **(proposal)**
+- **Measured 2026-12-04** (first backup, read-only): photos, stickers and voice notes are all, or nearly all, still on the phone; most videos and every GIF of the first chat, about half the videos of the second, and all view-once media are gone. Missing media is shown as a marked placeholder.
 - **Two ways to get it off the owner's phone:**
   1. **WhatsApp's "Export chat"** (a `.txt` plus media files). Easy, but Android caps it at roughly the most recent 10,000 messages with media (more without); times only to the minute; no replies or reactions. Too lossy for years of chat.
   2. **WhatsApp's own encrypted backup, with a 64-digit key the owner chooses** (end-to-end encrypted backup setting), saved on the phone, then opened on the desktop with an open-source tool such as wa-crypt-tools. That gives WhatsApp's full message database: every message, exact times, replies, reactions; media comes from the phone's WhatsApp media folder. **(proposal: this one, export as fallback)** No root needed; the key and the decrypted database are private and stay in `/home/home/data`.
@@ -137,7 +139,7 @@ Phase 2 gets its own plan after phase 1 is built and the owner's first export is
 
 ### Dry runs, then the real import
 1. Import an export into a throwaway room; check it from both accounts; delete it. Repeat until right.
-2. **Handover day:** the owner makes a fresh export from Telegram Desktop; from then on they stop writing on Telegram. The importer creates the real room with both accounts and imports WhatsApp, then Telegram. Test rooms are deleted.
+2. **Handover day:** the owner makes a fresh export from Telegram Desktop; from then on they stop writing on Telegram. The owner also makes a fresh WhatsApp backup (the second chat is still in use). The importer creates the real room with both accounts and imports everything, merged by time. Test rooms are deleted.
 3. Bhavana installs Element X, logs in as `@lunastixx` and **changes her password at once**; every session the owner had on her account is logged out. Her iPhone's push is checked with her.
 
 ### Done when
