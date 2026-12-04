@@ -1,6 +1,6 @@
 # indehome media stack: roadmap
 
-Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 designed 2026-12-04
+Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 (Surfshark + qBittorrent) built 2026-12-04
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md), started before phase 2 (external storage): media starts on the internal SSD inside a capped image (step 1) and moves to the enclosure later.
 
@@ -140,7 +140,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 - Ships with the review fix to 1a (`sync` around the image rename on first creation).
 - **Done when:** `/srv/music` is mounted with its folders, a hardlink from `downloads/` into `library/` works, the 100 GB cap holds (small image in the VM test), and `/srv/media` is unaffected.
 
-## Step 2: Surfshark + qBittorrent (design, 2026-12-04)
+## Step 2: Surfshark + qBittorrent (built 2026-12-04)
 
 **Intent:** the first download piece. Torrents leave the laptop only through Surfshark; if Surfshark is down, they don't leave at all. qBittorrent is fully declared (settings and password), and its web page is reachable from the home network only.
 
@@ -181,6 +181,15 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 2. `ip netns exec surf ip link set <wg interface> down` (or stopping the peer) means the same curl fails, and qBittorrent shows no traffic. Bring the link back up afterwards.
 3. `http://192.168.1.5:8080` opens from the desktop and accepts the declared password; it's unreachable through the VPS tunnel.
 4. A freely licensed torrent (a Debian netinst ISO) downloads into `/srv/media/downloads`, group `media`, group-writable. Afterwards it is removed by hand (the 7-day seeding is only checked in the declared config).
+
+### Built and checked on the laptop (2026-12-04)
+- qBittorrent's public IPv4 is Surfshark Singapore (`146.70.192.x`, M247), not the home IP.
+- Kill switch: with UDP 51820 blocked on the laptop, the namespace reached nothing; unblocked, back within a minute.
+- `admin` login works (HTTP 204), a wrong password is refused (401); declared settings confirmed through the API; through the VPS tunnel the page is unreachable.
+- A Debian 13.8 netinst torrent downloaded into `/srv/media/downloads` (`qbittorrent:media`, 664, checksum OK), then deleted.
+- After a reboot everything came back on its own. On the deploy itself, surf's first start hit a DNS gap while NetworkManager restarted and succeeded 30 s later, as designed.
+- Added during review: forwarded connections into the namespace are dropped unless from the home network (`inet surf-ingress`); a watchdog restarts a dead tunnel (no handshake for 180 s, checked every 5 min); the Surfshark address is a plain option (`10.14.0.2/16`, the same for every Surfshark client), not a secret.
+- Known follow-ups: the watchdog treats an unparseable start time as "long ago" (one early restart at worst); the watchdog unit is not sandboxed.
 
 ### Left to the builder
 The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any adjustments to the module's hardening (`RestrictNamespaces`, `PrivateNetwork`); the VM test's topology.
