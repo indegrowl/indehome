@@ -30,8 +30,10 @@ let
   inherit (lib) mkOption types;
   getent = "${pkgs.getent}/bin/getent";
   awk = "${pkgs.gawk}/bin/awk";
-  ingress4 = lib.filter (a: !lib.hasInfix ":" a) cfg.allowedIngress;
-  ingress6 = lib.filter (a: lib.hasInfix ":" a) cfg.allowedIngress;
+  # Unique: several modules add the bridge address.
+  ingress = lib.unique cfg.allowedIngress;
+  ingress4 = lib.filter (a: !lib.hasInfix ":" a) ingress;
+  ingress6 = lib.filter (a: lib.hasInfix ":" a) ingress;
   set = l: "{ ${lib.concatStringsSep ", " l} }";
 in
 {
@@ -114,7 +116,7 @@ in
     vpnNamespaces.surf = {
       enable = true;
       wireguardConfigFile = "/run/surf/wg.conf";
-      allowedIngress = cfg.allowedIngress;
+      allowedIngress = ingress;
     };
 
     # The namespace restarts when the Surfshark key changes.

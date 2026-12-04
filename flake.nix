@@ -31,6 +31,7 @@
         ssh-firewall = import ./tests/ssh-firewall.nix { inherit pkgs inputs; };
         media-storage = import ./tests/media-storage.nix { inherit pkgs inputs; };
         qbittorrent-vpn = import ./tests/qbittorrent-vpn.nix { inherit pkgs inputs; };
+        prowlarr = import ./tests/prowlarr.nix { inherit pkgs inputs; };
         connectivity-guard = pkgs.runCommand "connectivity-guard-tests"
           { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.shellcheck ]; } ''
             shellcheck ${./pkgs/connectivity-guard.sh}

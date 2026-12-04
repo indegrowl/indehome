@@ -104,6 +104,15 @@ def set_fields(item, values, what):
     return changed
 
 
+# create_untested: Prowlarr runs its connection test on every create of an enabled item (an
+# indexer with enable true, a proxy with any tag: a proxy is "enabled" by its tags), and
+# forceSave only skips warnings there, not failures. So an unreachable site (or a FlareSolverr
+# still starting) would make the create fail. Items are therefore created disabled and then
+# enabled by an update with forceSave, which skips the test. The update starts from the create's
+# answer, so Prowlarr's own values (the date added) are kept. If the update fails, the next run
+# finds the item and corrects it like any other drift.
+
+
 def setup_prowlarr(decl, state, report):
     api = Api(decl["url"], read_secret(decl["apiKeyFile"]))
     api.wait(int(os.environ.get("ARR_SETUP_WAIT", "120")), "Prowlarr")
@@ -138,9 +147,14 @@ def setup_prowlarr(decl, state, report):
                       if s["implementation"] == p["implementation"]]
             if not schema:
                 raise Fail("no indexer proxy schema for %s" % p["implementation"])
-            item = dict(schema[0], name=p["name"], tags=wanted_tags)
+            # Created untagged, then tagged by an update: see create_untested.
+            item = dict(schema[0], name=p["name"], tags=[])
             set_fields(item, p.get("fields", {}), what)
-            api.call("POST", "/api/v1/indexerproxy", item)
+            item = api.call("POST", "/api/v1/indexerproxy?forceSave=true", item)
+            if wanted_tags:
+                set_fields(item, p.get("fields", {}), what)
+                item["tags"] = wanted_tags
+                api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % item["id"], item)
             report("%s (created)" % what)
         else:
             changed = set_fields(existing, p.get("fields", {}), what)
@@ -148,7 +162,7 @@ def setup_prowlarr(decl, state, report):
                 existing["tags"] = wanted_tags
                 changed = True
             if changed:
-                api.call("PUT", "/api/v1/indexerproxy/%s" % existing["id"], existing)
+                api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % existing["id"], existing)
                 report("%s (updated)" % what)
 
     indexers = decl.get("indexers", [])
@@ -172,10 +186,16 @@ def setup_prowlarr(decl, state, report):
                      and (not d.get("definitionFile") or s.get("definitionName") == d["definitionFile"])]
             if not match:
                 raise Fail("no indexer schema for %s %s" % (d["implementation"], d.get("definitionFile") or ""))
-            item = dict(match[0], name=name, **top)
+            # Created disabled, then enabled by an update: see create_untested.
+            item = dict(match[0], name=name, **dict(top, enable=False))
             set_fields(item, d.get("fields", {}), what)
             set_fields(item, secrets, what)
-            api.call("POST", "/api/v1/indexer?forceSave=true", item)
+            item = api.call("POST", "/api/v1/indexer?forceSave=true", item)
+            if d["enable"]:
+                item.update(top)
+                set_fields(item, d.get("fields", {}), what)
+                set_fields(item, secrets, what)  # the create's answer has them masked
+                api.call("PUT", "/api/v1/indexer/%s?forceSave=true" % item["id"], item)
             report("%s (created)" % what)
         else:
             changed = set_fields(item, d.get("fields", {}), what)

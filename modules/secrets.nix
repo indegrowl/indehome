@@ -14,6 +14,10 @@ let
     "surfshark_private_key"
     "qbittorrent_password"
     "qbittorrent_password_pbkdf2"
+    "prowlarr_password"
+    "prowlarr_api_key"
+    "rutracker_username"
+    "rutracker_password"
   ];
 in
 {

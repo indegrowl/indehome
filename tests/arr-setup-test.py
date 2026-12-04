@@ -5,7 +5,11 @@ Run: python3 tests/arr-setup-test.py [path-to-script]
 
 The fake keeps tags, indexer proxies and indexers in memory, masks fields named
 username/password with ******** on GET (as Prowlarr does), requires the API key,
-requires forceSave on indexer writes, and records every request.
+requires forceSave on indexer and indexer proxy writes, and records every request.
+As real Prowlarr 3.0, a create runs the connection test whenever the item is enabled
+(an indexer with enable true, a proxy with any tag), forceSave or not, and the fake
+fails that test (as an offline VM, or a FlareSolverr still starting, does); an update
+with forceSave is not tested. A create sets `added`, and an update keeps what is sent.
 """
 import copy
 import json
@@ -132,15 +136,16 @@ class Fake:
                 if kind in ("indexer", "indexerproxy"):
                     store = fake.indexers if kind == "indexer" else fake.proxies
                     schema = SCHEMA_INDEXERS if kind == "indexer" else SCHEMA_PROXIES
-                    if kind == "indexer" and method in ("POST", "PUT") \
-                            and "forceSave=true" not in query:
+                    if method in ("POST", "PUT") and "forceSave=true" not in query:
                         return self.reply(400, {"message": "forceSave missing"})
                     if method == "GET" and rest == "schema":
                         return self.reply(200, schema)
                     if method == "GET" and rest is None:
                         return self.reply(200, [fake.masked(i) for i in store])
                     if method == "POST" and rest is None:
-                        item = dict(body, id=fake.new_id())
+                        if body.get("enable") if kind == "indexer" else body.get("tags"):
+                            return self.reply(400, [{"propertyName": "", "errorMessage": "Unable to connect"}])
+                        item = dict(body, id=fake.new_id(), added="2026-12-04T00:00:00Z")
                         store.append(item)
                         return self.reply(201, fake.masked(item))
                     if method == "PUT" and rest is not None:
@@ -250,6 +255,8 @@ class ArrSetupTest(unittest.TestCase):
         x = self.indexer("1337x")
         self.assertEqual(self.fields(x), {"definitionFile": "1337x", "apiurl": "apibay.org"})
         self.assertEqual(x["priority"], 30)
+        self.assertTrue(x["enable"])
+        self.assertEqual(x["added"], "2026-12-04T00:00:00Z")  # the update kept the create's date
         self.assertEqual(len(self.fake.proxies), 1)
         px = self.fake.proxies[0]
         self.assertEqual(px["name"], "FlareSolverr")
