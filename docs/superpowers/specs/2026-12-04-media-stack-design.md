@@ -1,6 +1,6 @@
 # indehome media stack: roadmap
 
-Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 (Surfshark + qBittorrent) built 2026-12-04; step 3 (Prowlarr + FlareSolverr) built 2026-12-04
+Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 (Surfshark + qBittorrent) built 2026-12-04; step 3 (Prowlarr + FlareSolverr) built 2026-12-04; step 4 (Radarr + Sonarr, merged with step 5) designed 2026-12-04
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md), started before phase 2 (external storage): media starts on the internal SSD inside a capped image (step 1) and moves to the enclosure later.
 
@@ -45,7 +45,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 
 ### Quality rules
 
-- **Movies and TV (owner, carried over from the old stack):** 1080p only (Bluray, WEB-DL, WEBRip, HDTV), no 2160p. Prefer original-language English, then original-language Hindi, then English. x265 slightly preferred, AV1 avoided. If nothing meets the profile the request waits; profiles are never loosened. Declared through Recyclarr.
+- **Movies and TV (owner, 2026-12-04; replaces the old stack's rules):** TRaSH Guides presets through Recyclarr, used as they are: 1080p only, x265 at 1080p and AV1 blocked, original language only, with an "Any language" profile for dubs on request. If nothing meets the profile the request waits; profiles are never loosened. Details in step 4.
 - **Music: lossy only. (owner)** Prefer MP3 320 / V0, accept AAC/Opus of similar quality; refuse lossless and 128 kbps or below. Soularr uses the same filter. If an album exists only in FLAC, it waits (no conversion). **(proposal)** About 100 MB per album.
 
 ### Storage and backups
@@ -75,8 +75,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 | **1. Media storage + own Google OAuth client** | Capped image, folder layout, shared group; backups switched to the owner's own Google Cloud OAuth client with full Drive access (below) | folders exist with the right owners; the cap holds; hardlinks work; a backup through the new client adds a snapshot to the existing store |
 | **2. Surfshark + qBittorrent** | VPN-Confinement namespace with Surfshark's key from `secrets.yml`; qBittorrent inside it with its own password; web page on the LAN | qBittorrent's public IP is Surfshark's; with Surfshark down, nothing leaks |
 | **3. Prowlarr + FlareSolverr** | Both inside the VPN namespace; indexers declared, RuTracker included | an indexer search returns results through the VPN |
-| **4. Radarr + the setup step** | First declared wiring (qBittorrent, Prowlarr, root folder), Recyclarr quality rules, the VM test | VM test passes; a freely licensed Blender film downloads and is hardlinked into `movies/` |
-| **5. Sonarr** | Same pattern as Radarr | a freely licensed episode is imported into `tv/` |
+| **4. Radarr + Sonarr** (step 5 merged in, owner 2026-12-04) | Both apps, declared wiring (qBittorrent, Prowlarr, root folders) through the setup script, quality rules through Recyclarr, the VM test. Design below. | VM test passes; a freely licensed Blender film is hardlinked into `movies/` and a freely licensed episode into `tv/` |
 | **6. Jellyfin on the LAN** | Movies, Shows and Music libraries; owner's admin account; Quick Sync transcoding (UHD 620) | plays on a phone at home, transcoding on the GPU |
 | **7. Jellyfin on the internet** | Add `jellyfin.indegrowl.com` to the VPS's Caddy (set up in Matrix stage 1) | plays on mobile data over HTTPS |
 
@@ -86,6 +85,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 |---|---|
 | **8. Seerr** | `seer.indegrowl.com`, Jellyfin sign-in, only the owner auto-approved |
 | **9. Music** | Lidarr + slskd + Soularr (packaged here), lossy only, library in `/srv/music/library`, Symfonium through Jellyfin, and the Drive upload (below) |
+| **10. Cleanup** (owner, 2026-12-04) | Delete movies and shows nobody has played for 14 days; favourites are kept. Needs Jellyfin's watch history, so it comes after step 6; it may move earlier if space runs short. Rules in step 4's design below. |
 
 ## Step 1a: media storage (built 2026-12-04)
 
@@ -276,7 +276,8 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 - `http://192.168.1.5:9696`: `admin` with the owner's password logs in, a wrong password is refused, and through the VPS tunnel the page is unreachable.
 - A "Sintel" search returned 39 results: The Pirate Bay 37, YTS 1, Nyaa 1.
 - **Indexer tests:** The Pirate Bay, YTS and Nyaa pass. **1337x, EZTV and RuTracker fail.** Cloudflare shows its "Just a moment…" check to Surfshark Singapore, and FlareSolverr times out after 60 s every time. Accepted and written down as the owner decided; fixing it is its own task (for example, trying RuTracker without FlareSolverr, or another Surfshark server). Nothing is routed around the VPN.
-- The owner checked the namespace's public IP with sudo.
+- The owner checked the namespace's public IP with sudo: it is Surfshark's.
+- **Reboot check (2026-12-04):** after a reboot every unit came back and the setup printed `unchanged`.
 - Changes made during the build and review:
   - Prowlarr 3.0 tests an indexer's connection when it is created, so the script creates each indexer switched off, then switches it on.
   - The setup service stays "active" after a run, so a deploy that changes the declaration re-runs it.
@@ -296,6 +297,114 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 - How the script compares declared fields with Prowlarr's returned ones.
 - Where the pinned Cardigann definitions for the VM test come from (a fixed commit of Prowlarr/Indexers through `fetchFromGitHub`, or another pin).
 - Whether Prowlarr's or FlareSolverr's NixOS hardening needs adjusting inside the namespace.
+
+## Step 4: Radarr + Sonarr (designed 2026-12-04, step 5 merged in)
+
+**Intent:** the owner adds a movie or a show and it arrives in `movies/` or `tv/`, in the original language, at good 1080p quality, without anything set up by hand. Like step 3, all of it is declared in the repo, so a new laptop gets it from a deploy. The two apps are built as one step because their setup is nearly the same (owner: "not much difference between them").
+
+### Decided (owner, 2026-12-04)
+- **One step for both apps.** Roadmap step 5 is folded into step 4.
+- **Quality rules come from Recyclarr, using the community TRaSH Guides presets as they are: "don't reinvent the wheel".** This replaces the old stack's own rules (English original > Hindi original > English dub, x265 preferred, HDTV allowed). In practice:
+  - Radarr uses TRaSH's **"HD Bluray + WEB"** profile and Sonarr uses **"WEB-1080p"**. Both are 1080p only.
+  - **x265 at 1080p stays blocked, as the presets do it.** The owner chose picture quality over fitting more into 256 GB, because "picture quality will become a priority soon". AV1 is blocked (the presets do this too, and it matches the old "avoid AV1"). The presets take no HDTV releases.
+  - **Original language over dubbed, unless the owner says otherwise.** The default profile in each app adds TRaSH's "Language: Not Original" custom format at its guide score (-10000), so a release not in the title's original language (TMDb for movies, TheTVDB for shows) is refused and the title waits.
+  - **"Unless specified otherwise"** is a second profile in each app, **"Any language"**: the same preset without the language rule. The owner picks it on a title when they want a dub. (Profile split: Claude's proposal; the owner agreed to the overall direction.)
+- **Anime:** nothing special. The household doesn't watch anime series; anime films such as Spirited Away or Your Name are ordinary Radarr movies (in Japanese, under the original-language rule). Sonarr gets no anime profile or folder. **Nyaa stays in Prowlarr "for now".**
+- **Shows are downloaded only when asked. (owner: "downloads of series are manual")** Adding a show downloads nothing. The owner picks a season or single episodes and searches for them, and new episodes arrive automatically only for seasons the owner has picked. Movies are downloaded as soon as they are added.
+- **Cleanup after 14 days (roadmap step 10, not built here):**
+  - A movie or show is deleted when nobody has played any of it for 14 days. The count starts when it is downloaded and starts again at every play.
+  - Anything marked **favourite** in Jellyfin is never deleted.
+  - Claude's proposals the owner didn't correct: a show counts as one item (playing any episode resets the whole show); plays by any Jellyfin user count; deletions go through Radarr/Sonarr so nothing is downloaded again.
+  - Step 4 only makes sure a deletion is final (below).
+- **How it's declared: NixOS's own Recyclarr service for the quality rules, plus our setup script for everything else. (owner chose approach 1)**
+
+### Approaches considered (step 4)
+1. **NixOS's Recyclarr service + `pkgs/arr-setup.py` extended to Radarr and Sonarr (chosen, owner).**
+   - The script covers logins, the download client, root folders, file handling, naming and the Prowlarr link.
+   - Recyclarr covers profiles, custom formats and quality sizes. It runs after the setup and then daily, so preset updates arrive on their own.
+   - The least new code, and the quality rules come straight from the source. The NixOS module (pinned nixpkgs, `nixos/modules/services/misc/recyclarr.nix`) takes API keys as `_secret` files, so they stay out of the store.
+2. **The same split, but Recyclarr is run only by our setup script.** Rules out ordering surprises, but it's extra code where a ready-made service exists, and there are no daily updates. Rejected.
+3. **One all-in-one tool (Configarr, Buildarr).** Less proven; Buildarr is barely maintained. It would also replace a script that already works for Prowlarr. Rejected.
+
+### How (Claude's calls)
+- **Versions in the pinned nixpkgs (checked 2026-12-04):** Radarr 7.0.3, Sonarr 5.0.0, Recyclarr 8.8.1. Both apps are new major versions: the builder reads their API (base path and version: `v3`, or `v5` for Sonarr 5) from a fresh instance before writing payloads.
+- **Where they run: on the host, not in `surf`.**
+  - Their own traffic is metadata lookups (TMDb, TheTVDB through the Servarr metadata service) and Recyclarr fetching the TRaSH Guides from GitHub. None of that is a search or a download.
+  - The searching (Prowlarr) and the downloading (qBittorrent) already go only through Surfshark.
+  - The apps reach qBittorrent at `http://192.168.15.1:8080` and Prowlarr at `http://192.168.15.1:9696` over the namespace bridge. The host's bridge address `192.168.15.5` is already in `allowedIngress` for this.
+- **Web pages:** Radarr on **7878**, Sonarr on **8989**, at `http://192.168.1.5:<port>`, home network only. The host firewall accepts those ports only from `192.168.1.0/24`, and from the namespace (`192.168.15.1`, so Prowlarr can push indexers). Not from the VPS tunnel.
+- **Logins (owner, 2026-12-04):** user `admin` in both, forms login required, set by the setup script on every run (as for Prowlarr). **The owner's own passwords, one per app, different from each other and from qBittorrent's and Prowlarr's (given in chat on 2026-12-04).** Claude puts them into `secrets.yml` as `radarr_password` and `sonarr_password` with `secrets.sh set` at build time. They are never written into the repo, the plan, the Nix store or memory. If the building session can't see that chat, it asks the owner again and never generates them.
+- **API keys:** `radarr_api_key` and `sonarr_api_key`, generated at build time (32 lowercase hex characters). They reach each app through a sops-rendered environment file (`RADARR__AUTH__APIKEY`, `SONARR__AUTH__APIKEY`), as Prowlarr's does. The setup script, Recyclarr and Prowlarr read them from `/run/secrets`.
+- **App config through the NixOS modules' `settings`:** log level `info`, updates off (Nix owns the version), analytics off.
+- **Files and folders:**
+  - The `radarr` and `sonarr` users join the `media` group with `UMask=0002`.
+  - Root folders are `/srv/media/movies` and `/srv/media/tv`. Both apps start only once `/srv/media` is mounted (`RequiresMountsFor`).
+- **The setup script (`radarr-setup.service`, `sonarr-setup.service`):** the same script and the same unit pattern as `prowlarr-setup`, but run on the host, not in `surf`. It runs after every app start, keeps state for secret hashes, adds or corrects only what's declared, and never deletes. It declares, per app:
+  - **the login** (above);
+  - **the qBittorrent download client:**
+    - host `192.168.15.1`, port 8080, user `admin` with `qbittorrent_password`;
+    - category `movies` for Radarr and `tv` for Sonarr, saved under `/srv/media/downloads/<category>` (the same paths inside and outside the namespace, so no path mapping is needed);
+    - **Remove Completed on.** A torrent is removed once qBittorrent has stopped it after its 7 days of seeding (step 2). The hardlinked library file stays.
+  - **the root folder;**
+  - **media management:**
+    - hardlinks instead of copies on;
+    - **no recycle bin** (it would hold the space the cleanup frees);
+    - importing extra files off;
+    - setting permissions off (the group and umask handle them);
+    - **minimum free space 10 GB**, the roadmap's second guard below the 256 GB cap;
+    - **unmonitor files deleted from disk** on (`autoUnmonitorPreviouslyDownloadedMovies`/`…Episodes`), so the step-10 cleanup, or a hand deletion, is never downloaded again;
+  - **naming**, carried over from the old stack (plain names Jellyfin reads well):
+    - movie folders `{Movie Title} ({Release Year})`;
+    - episodes `{Series Title} - S{season:00}E{episode:00} - {Episode Title} {Quality Full}`;
+    - season folders `Season {season}`;
+    - renaming on.
+- **Prowlarr → Radarr/Sonarr ("Applications", full sync):** added to the Prowlarr part of the declaration. Prowlarr at `http://192.168.15.1:9696`, the apps at `http://192.168.15.5:7878` and `:8989`, with their API keys. Prowlarr then creates and updates the indexers in both apps by itself; the script doesn't declare indexers there.
+- **Sonarr "manual" behaviour:**
+  - Sonarr's add-series dialog remembers its last choices in the browser, so the default can't be declared on the server. The owner chooses **Monitor: None** and leaves "search on add" unticked once; the browser keeps it.
+  - Monitoring a season and pressing search downloads it. New episodes of monitored seasons come in through RSS.
+  - Seerr (step 8) asks for specific seasons anyway.
+  - **Known limit:** written down in the "Done when" check, not enforced by code.
+- **Recyclarr (`services.recyclarr`):**
+  - The default profiles: Radarr's "HD Bluray + WEB" and Sonarr's "WEB-1080p", each from the TRaSH template with its custom formats and scores, TRaSH's quality sizes, and "Language: Not Original" at -10000.
+  - Plus "Any language" in each app: the same profile without that format.
+  - The default profile is the one new titles get.
+  - It runs **after** `radarr-setup` and `sonarr-setup`, and daily at 05:00, after the 03:00 backup and the 04:00 music upload. A failed run shows in `systemctl --failed`. The apps keep working with the last synced rules.
+  - Recyclarr never deletes custom formats or profiles it doesn't manage. Its `delete_old_custom_formats` stays off.
+- **Memory caps:** Radarr and Sonarr `MemoryMax=1G` each, Recyclarr `512M`.
+- **Backup:** `/var/lib/radarr` and `/var/lib/sonarr` (followed movies and shows, history) are covered by the nightly `/var/lib` backup. Recyclarr's state is a cache only.
+- **New secrets** (in `secrets.example.yml` and `modules/secrets.nix`): `radarr_api_key`, `sonarr_api_key`, `radarr_password`, `sonarr_password`.
+
+### Tests
+- **VM test** (extending `tests/prowlarr.nix` or a new `tests/arr.nix`):
+  - The setup services finish, and a second run changes nothing.
+  - Both apps show the qBittorrent client (its own **Test** passes against the qBittorrent in `surf`), their root folder, and the declared media management and naming.
+  - Prowlarr lists both apps, and the indexers appear in them.
+  - Recyclarr, run against a pinned copy of the TRaSH Guides (the VM has no internet), creates both profiles per app: "Language: Not Original" at -10000 in the default one and absent from "Any language".
+  - The web pages answer from the LAN subnet only. The logins work and a wrong password is refused.
+  - A file placed as a finished download is imported as a hardlink (link count 2).
+- **Option checks** (`tests/arr-options.sh`):
+  - the memory caps;
+  - the ports, and that they're closed to the tunnel;
+  - `RequiresMountsFor=/srv/media`;
+  - the apps not in `surf`, but qBittorrent and Prowlarr still in it;
+  - no store path holding a password or API key.
+
+### Done when (on the laptop, after the owner says the transfer has finished)
+1. Radarr (`:7878`) and Sonarr (`:8989`) open from the desktop with the `admin` login. Through the VPS tunnel they don't.
+2. The setup services print `unchanged` on a second run, and Recyclarr's sync succeeds.
+3. **Radarr:** adding *Sintel* (Blender, freely licensed) downloads it through qBittorrent. It's imported into `movies/Sintel (2010)/` as a hardlink (same inode as the copy in `downloads/movies`), and the torrent keeps seeding.
+4. **Sonarr:** adding *Pioneer One* (a Creative Commons series) downloads nothing. Monitoring one episode and searching imports it into `tv/` as a hardlink.
+5. Deleting a test file by hand unmonitors it, and nothing is downloaded again.
+
+### Notes from the design review
+- **"Language: Not Original" exists for both apps (checked 2026-12-04):** TRaSH trash_id `d6e9318c875905d6cfb5bee961afcea9`, default score -10000, a negated "Original" language condition. It is on the Radarr and Sonarr language tips pages. Per the guide, Radarr's profile language must be **Any** when language custom formats are used. The builder confirms the ID against the guide copy Recyclarr pulls.
+- **No push before the transfer ends (Claude's call):** a push to `main` is a deploy (comin), so the whole step waits for the owner's word, not only the checks on the laptop. Doc commits stay local until then.
+
+### Left to the builder
+- The API paths and payloads for Radarr 7 and Sonarr 5 (read from a fresh instance's schema endpoints), and how the script grows from Prowlarr's v1 to them.
+- How Recyclarr 8 expresses a second, renamed profile from the same TRaSH template ("Any language").
+- Where the pinned TRaSH Guides copy for the VM test comes from.
+- Whether the NixOS modules' hardening for Radarr and Sonarr needs adjusting for `/srv/media`.
 
 ## Step 9 addition: music upload to Drive (approved design, built in step 9)
 
