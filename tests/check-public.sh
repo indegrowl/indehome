@@ -6,7 +6,8 @@ fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 # Fake values are assembled at runtime so this file itself never contains them once tracked.
 SSID="FakeNet_"; SSID+="Test99"; IP="203.0.113."; IP+="77"; D="chat-stand-in"; D+=".test"
-export SECRETS_CMD="printf 'wifi_ssid: $SSID\nwg_endpoint: $IP:51820\nwifi_psk: \"\"\nmatrix_domain: $D\n'"
+BASE="printf 'wifi_ssid: $SSID\nwg_endpoint: $IP:51820\nwifi_psk: \"\"\nmatrix_domain: $D\n'"
+export SECRETS_CMD=$BASE
 
 out=$(scripts/check-public.sh 2>&1); rc=$?
 check clean_repo_passes '[ $rc -eq 0 ]'
@@ -30,7 +31,22 @@ echo "router is $SSID" > $scratch && git add -N $scratch
 out=$(scripts/check-public.sh 2>&1)
 check rutracker_username_not_searched '! grep -q rutracker_username <<<"$out" && grep -q wifi_ssid <<<"$out"'
 git rm -q --cached $scratch; rm -f $scratch
-export SECRETS_CMD="printf 'wifi_ssid: $SSID\nwg_endpoint: $IP:51820\nwifi_psk: \"\"\n'"
+export SECRETS_CMD=$BASE
+
+# A multi-line (block) value: each long body line is searched; the PEM armour lines are not.
+K="MIIEvQIBADANBgkqhkiG9w0BAQEF"; K+="AASCBKcwggSjAgEAAoIBAQDfake0"
+export SECRETS_CMD="printf 'mas_signing_key: |\n  -----BEGIN PRIVATE KEY-----\n  $K\n  -----END PRIVATE KEY-----\nwifi_ssid: $SSID\n'"
+out=$(scripts/check-public.sh 2>&1); rc=$?
+check block_value_clean_passes '[ $rc -eq 0 ]'
+printf 'key %s\nrouter is %s\n' "$K" "$SSID" > $scratch && git add -N $scratch
+out=$(scripts/check-public.sh 2>&1); rc=$?
+check block_value_line_fails '[ $rc -ne 0 ] && grep -q mas_signing_key <<<"$out" && grep -q wifi_ssid <<<"$out" &&
+  ! grep -q "$K" <<<"$out" && ! grep -q "$SSID" <<<"$out"'
+printf -- '-----BEGIN PRIVATE KEY-----\n' > $scratch
+out=$(scripts/check-public.sh 2>&1); rc=$?
+check pem_armour_not_searched '[ $rc -eq 0 ]'
+git rm -q --cached $scratch; rm -f $scratch
+export SECRETS_CMD=$BASE
 
 # A value committed once and removed later is still in the history that gets pushed.
 T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scripts/"

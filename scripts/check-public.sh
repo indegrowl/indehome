@@ -12,7 +12,21 @@ SECRETS_CMD=${SECRETS_CMD:-"$REPO/scripts/secrets.sh cat"}
 secrets=$(sh -c "$SECRETS_CMD") || { echo "check-public: could not read secrets" >&2; exit 1; }
 
 # name<TAB>value lines; values shorter than 6 characters are too generic to search for.
-pairs=$(printf '%s\n' "$secrets" | sed -nE 's/^([a-z_]+):[[:space:]]*(.*)$/\1\t\2/p' |
+# A block value (`name: |` or `|-`, e.g. a PEM key) gives one line per body line of 20 or more
+# characters, each searched on its own; PEM's -----BEGIN/END----- lines are generic, so skipped.
+pairs=$(printf '%s\n' "$secrets" | awk '
+    blk != "" && /^[[:space:]]+[^[:space:]]/ {
+      l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l)
+      if (length(l) >= 20 && l !~ /^-----/) print blk "\t" l
+      next
+    }
+    blk != "" && /^[[:space:]]*$/ { next }
+    { blk = "" }
+    match($0, /^[a-z_]+:/) {
+      name = substr($0, 1, RLENGTH - 1); v = substr($0, RLENGTH + 1); sub(/^[[:space:]]*/, "", v)
+      if (v ~ /^[|>][-+0-9]*[[:space:]]*$/) { blk = name; next }
+      print name "\t" v
+    }' |
   while IFS=$'\t' read -r name value; do
     # Kept secret but not searched for: the value is the owner's public handle, which the repo
     # already shows (domain, git author). Still in secrets.yml so the repo never says which
