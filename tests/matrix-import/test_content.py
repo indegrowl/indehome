@@ -162,6 +162,16 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(c["m.new_content"], want)
         self.assertEqual(c["org.indehome.import"]["part"], "edit")
 
+    def test_edit_of_media_keeps_url(self):
+        m = msg(kind="media", text="new cap", media=media(), edited_ts=2000)
+        _, base = message_event(m, MXC, None)
+        c = edit_content(m, "$orig", MXC)
+        want = {k: v for k, v in base.items() if k != "org.indehome.import"}
+        self.assertEqual(c["m.new_content"], want)
+        self.assertEqual(c["m.new_content"]["url"], MXC)
+        self.assertEqual(c["m.new_content"]["filename"], "a.jpg")
+        self.assertEqual(c["body"], "* new cap")
+
     def test_tag_present(self):
         m = msg()
         want = {"source": "telegram", "id": "7", "part": "msg"}

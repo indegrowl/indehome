@@ -5,3 +5,4 @@ result
 result-*
 .superpowers/
 /references/
+__pycache__/

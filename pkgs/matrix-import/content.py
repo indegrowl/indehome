@@ -163,8 +163,9 @@ def message_event(m: Message, mxc: str | None,
     return etype, c
 
 
-def edit_content(m: Message, original_event: str) -> dict:
-    _, new = _content(m, None)
+def edit_content(m: Message, original_event: str,
+                 mxc: str | None = None) -> dict:
+    _, new = _content(m, mxc)
     c = {"msgtype": new["msgtype"], "body": "* " + new["body"],
          "m.new_content": new,
          "m.relates_to": {"rel_type": "m.replace", "event_id": original_event}}
