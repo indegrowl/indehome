@@ -1,11 +1,14 @@
-# VM test: the Matrix import's build-and-move path, with plain curl posts in place of the importer.
+# VM test: the Matrix import's build-and-move path, first with plain curl posts, then end to end
+# with the importer (pkgs/matrix-import) on the synthetic fixtures (tests/matrix-import/fixtures.py).
 # `laptop` runs phase 1's Postgres, Synapse and MAS (the repo's modules, test runtime files for the
 # stand-in server name matrix.home.test) plus matrix-move and mas-admin. `build` is the desktop's
 # build VM (modules/matrix-build.nix: MAS off, the import appservice, fast Postgres) with /work a
 # plain directory. Files go between them through the test driver's shared directory (/tmp/shared
 # in every machine), as the owner copies them over the LAN.
 # It settles: an appservice posts as both users at given times in a MAS-off Synapse; that
-# database then works under MAS on the laptop; move and rollback behave.
+# database then works under MAS on the laptop; move and rollback behave; the importer builds the
+# room exactly (also across a Synapse restart and a lost answer) and it reads right through MAS;
+# nothing anywhere quotes the fixtures' text.
 { pkgs, inputs }:
 let
   server = "matrix.home.test";
@@ -57,6 +60,50 @@ let
         - exclusive: false
           regex: "^@(indegrowl|lunastixx):.*$"
   '';
+
+  # The import's fixtures (tests/matrix-import/fixtures.py: synthetic, every text SECRET-) written
+  # into SRC as the owner's exports, WORK/config.json pointing at them, and on stdout what the room
+  # must hold, read with the importer's own readers: IDs, senders, times, kinds and the media's
+  # sha256 only, never text.
+  fixtureRunner = pkgs.writeText "matrix-import-fixtures.py" ''
+    import hashlib
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path[:0] = ["${../pkgs/matrix-import}", "${./matrix-import}"]
+    from fixtures import make_msgstore, make_telegram_export
+    from model import merge
+    from telegram import read_telegram
+    from whatsapp import read_whatsapp
+
+    src, work = Path(sys.argv[1]), Path(sys.argv[2])
+    people = make_telegram_export(src / "telegram")
+    (src / "wa").mkdir(parents=True)
+    chats = make_msgstore(src / "msgstore.db", src / "wa")
+    cfg = {"homeserver": "http://127.0.0.1:8008", "as_token_file": str(work / "as_token"),
+           "state": str(work / "state.sqlite"),
+           "telegram": {"export": str(src / "telegram"), "people": people},
+           "whatsapp": {"db": str(src / "msgstore.db"), "media_root": str(src / "wa"), "chats": chats}}
+    (work / "config.json").write_text(json.dumps(cfg))
+    msgs = list(merge(read_whatsapp(src / "msgstore.db", src / "wa", chats),
+                      read_telegram(src / "telegram", people)))
+    seen, out = set(), []
+    for m in msgs:
+        md = m.media
+        out.append({
+            "id": m.source_id, "source": m.source, "sender": m.sender, "ts": m.ts, "kind": m.kind,
+            "reply_to": m.reply_to if m.reply_to in seen else None,  # a reply to a later message is plain
+            "edited_ts": m.edited_ts,
+            "reactions": [[r.sender, max(r.ts, m.ts)] for r in m.reactions],
+            "missing": md.missing if md else None,
+            "media_kind": md.kind if md else None,
+            "sha256": hashlib.sha256(md.path.read_bytes()).hexdigest()
+                      if md and md.path and not md.missing else None,
+        })
+        seen.add(m.source_id)
+    print(json.dumps(out))
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "matrix-build";
@@ -84,8 +131,9 @@ pkgs.testers.runNixOSTest {
       environment.systemPackages = [ pkgs.curl ]; # mas-admin and matrix-move come from modules/matrix.nix
     };
 
-    build = { lib, ... }: {
+    build = { lib, pkgs, ... }: {
       imports = [ ../modules/matrix-build.nix ];
+      environment.systemPackages = [ pkgs.sqlite ]; # reads the importer's state.sqlite
       indehome.matrixBuild.share = false;
       virtualisation.vlans = [ 1 ];
       # Smaller than the real VM: the test posts a handful of events.
@@ -97,7 +145,9 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import json
+    import re
     import shlex
+    import time
     from datetime import timedelta
     from urllib.parse import quote
 
@@ -141,12 +191,18 @@ pkgs.testers.runNixOSTest {
         return url + (f"&ts={ts}" if ts is not None else "")
 
     def token(user):
-        """Log in on the laptop through MAS (its compatibility login), as clients do via Caddy."""
-        body = ok(laptop, "POST", "http://127.0.0.1:8090/_matrix/client/v3/login", {
-            "type": "m.login.password",
-            "identifier": {"type": "m.id.user", "user": user},
-            "password": pw[user],
-        })
+        """Log in on the laptop through MAS (its compatibility login), as clients do via Caddy.
+        MAS allows a few logins a minute from one address: wait out its 429s."""
+        for _ in range(40):
+            code, body = req(laptop, "POST", "http://127.0.0.1:8090/_matrix/client/v3/login", {
+                "type": "m.login.password",
+                "identifier": {"type": "m.id.user", "user": user},
+                "password": pw[user],
+            })
+            if code != 429:
+                break
+            time.sleep(5)
+        assert code == 200, f"login {user}: {code} {body}"
         tok = body["access_token"]
         me = ok(laptop, "GET", f"{HS}/_matrix/client/v3/account/whoami", token=tok)
         assert me["user_id"] == f"@{user}:{server}", me
@@ -360,5 +416,250 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("test \"$(systemctl show -p ConditionResult --value matrix-synapse.service)\" = no")
         laptop.succeed("rm /var/lib/matrix-move/restoring && systemctl start matrix-synapse.service")
         laptop_up()
+
+    # The importer end to end (pkgs/matrix-import), against this real Synapse and then MAS.
+    MXID = {"owner": ind, "bhavana": lun}
+    captured = []  # every output of the importer, dump and move: checked for text at the end
+
+    def capture(node, cmd):
+        """Run `cmd` (stdout and stderr together) on `node`; keep its output; return (rc, output)."""
+        rc, out = node.execute(f"{cmd} 2>&1")
+        captured.append(out)
+        return rc, out
+
+    def importer(args):
+        return capture(build, f"matrix-import {args}")
+
+    def check_json():
+        """matrix-import check: (exit code, its JSON); the progress on stderr is captured too."""
+        rc, out = build.execute("matrix-import check 2>/tmp/check.err")
+        captured.extend([out, build.succeed("cat /tmp/check.err")])
+        return rc, json.loads(out)
+
+    def sql(query):
+        return build.succeed(f"sqlite3 -cmd '.timeout 5000' /work/state.sqlite {shlex.quote(query)}").strip()
+
+    def build_up():
+        build.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=120))
+
+    def rule_url(room, me):
+        return as_url(f"/_matrix/client/v3/pushrules/global/room/{q(room)}", me)
+
+    def timeline(tok, room):
+        """The room's events, oldest first, as `tok` on the laptop."""
+        evs, frm = [], None
+        while True:
+            url = f"{HS}/_matrix/client/v3/rooms/{q(room)}/messages?dir=f&limit=1000"
+            page = ok(laptop, "GET", url + (f"&from={q(frm)}" if frm else ""), token=tok)
+            evs += page.get("chunk", [])
+            if not page.get("chunk") or page.get("end") in (None, frm):
+                return evs
+            frm = page["end"]
+
+    with subtest("build_imports_fixtures"):
+        # The laptop freezes again (this move's way back). The build's disk keeps the first
+        # snapshot it restored (the restore runs once per disk), as the real build does.
+        capture(laptop, "matrix-move snapshot")
+        laptop.fail("systemctl is-active matrix-synapse.service")
+        # build_from_snapshot's stand-in state.sqlite ("started") is not the importer's.
+        build.succeed("rm -f /work/state.sqlite")
+        build.succeed(f"(umask 077; echo {AS} > /work/as_token)")
+        expected = json.loads(capture(build, "${pkgs.python3}/bin/python3 ${fixtureRunner} /src /work")[1])
+        assert len(expected) > 40 and len({e["id"] for e in expected}) == len(expected), len(expected)
+        cursor = build.succeed("journalctl -n 1 --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+        build.succeed("systemctl start matrix-synapse.service")
+        build_up()
+        rc, out = importer("import --stop-after 5")
+        assert rc == 0, f"import: {rc}"
+        assert f"read {len(expected)} messages" in out, "no 'read N messages' line"
+        assert re.search(r"\bETA\b", out), "no ETA in the progress"
+        assert "stopped; run import again to continue" in out
+        rooms = re.findall(r"^room (!\S+)$", out, re.M)
+        assert len(rooms) == 1, "no room line"
+        room_i = rooms[0]
+        assert sql("SELECT count(DISTINCT source_id) FROM events") == "5"
+        assert sql("SELECT room_id FROM rooms WHERE finished = 0") == room_i
+        # Mid-run both accounts have the room muted.
+        for me in (ind, lun):
+            assert ok(build, "GET", rule_url(room_i, me), token=AS)["actions"] == [], f"{me}: not muted"
+
+    with subtest("restart_mid_import_no_duplicates"):
+        # A send Synapse stored whose answer was lost, then a restart: Synapse forgets the
+        # appservice's transaction IDs (it keeps them in memory only). The rerun must find the
+        # event in the room rather than send it again.
+        sid, part, ev = sql("SELECT source_id, part, event_id FROM events ORDER BY rowid DESC LIMIT 1").split("|")
+        sql("DELETE FROM events WHERE rowid = (SELECT max(rowid) FROM events)")
+        build.succeed("systemctl restart matrix-synapse.service")
+        build_up()
+        rc, out = importer("import --stop-after 3")
+        assert rc == 0, f"import: {rc}"
+        assert sql(f"SELECT event_id FROM events WHERE source_id = '{sid}' AND part = '{part}'") == ev, "the lost send was not reconciled"
+        # Synapse killed while an import runs: the import waits it out, then goes on.
+        base = int(sql("SELECT count(*) FROM events"))
+        build.succeed("rm -f /tmp/bg.rc /tmp/bg.out")
+        build.succeed("systemd-run --unit=import-bg /bin/sh -c '/run/current-system/sw/bin/matrix-import import --stop-after 25 > /tmp/bg.out 2>&1; echo $? > /tmp/bg.rc'")
+        build.succeed(
+            "timeout 60 sh -c 'until [ \"$(sqlite3 -cmd \".timeout 5000\" /work/state.sqlite \"SELECT count(*) FROM events\")\" -gt "
+            + str(base) + " ] 2>/dev/null; do sleep 0.02; done'"
+            " && systemctl kill -s KILL matrix-synapse.service"
+        )
+        build.succeed("test ! -e /tmp/bg.rc")  # killed mid-run, not after
+        build.succeed("systemctl restart matrix-synapse.service")
+        build_up()
+        build.wait_until_succeeds("test -e /tmp/bg.rc", timeout=timedelta(seconds=400))
+        captured.append(build.succeed("cat /tmp/bg.out"))
+        assert build.succeed("cat /tmp/bg.rc").strip() == "0", "the import did not survive the restart"
+        rc, res = check_json()
+        assert res["duplicates"] == [], f"duplicates: {res['duplicates']}"
+        assert res["room"] == room_i
+
+    with subtest("build_resumes_without_duplicates"):
+        rc, out = importer("import")
+        assert rc == 0, f"import: {rc}"
+        assert f"finished room {room_i}" in out and re.search(r"\bETA\b", out)
+        rc, res = check_json()
+        assert rc == 0, "check failed"
+        for src in ("whatsapp", "telegram"):
+            n = sum(1 for e in expected if e["source"] == src)
+            assert res[src] == {"source": n, "state": n, "room": n}, f"{src}: {res[src]} (fixture: {n})"
+        assert res["duplicates"] == []
+        n_once = sum(1 for e in expected if e["missing"] == "view_once")
+        n_gone = sum(1 for e in expected if e["missing"] == "deleted")
+        assert res["placeholders"] == {"view_once": n_once, "deleted": n_gone}, res["placeholders"]
+        # Finished: a rerun refuses, and no mute rule is left.
+        rc, out = importer("import")
+        assert rc == 2 and "already finished" in out, f"rerun: {rc}"
+        for me in (ind, lun):
+            code, _ = req(build, "GET", rule_url(room_i, me), token=AS)
+            assert code == 404, f"{me}: mute rule left: {code}"
+
+    with subtest("moved_import_on_laptop"):
+        journal = build.succeed(f"journalctl -u matrix-synapse.service --after-cursor={shlex.quote(cursor)}")
+        assert "/_matrix/media/v3/upload" in journal, "no upload in Synapse's access log"
+        assert "filename=" not in journal, "an upload named its file"
+        rc, _ = capture(build, "matrix-build-dump")
+        assert rc == 0, "matrix-build-dump failed"
+        build.succeed(
+            "rm -rf /tmp/shared/build && mkdir -p /tmp/shared/build",
+            "cp /work/build.dump /tmp/shared/build/ && cp -r /work/media_store /tmp/shared/build/",
+        )
+        laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort > /tmp/media-before")
+        rc, out = capture(laptop, "matrix-move apply /tmp/shared/build")
+        assert rc == 0, "apply failed"
+        assert "%" in out and "to-chk=" in out, "no progress in apply"
+        laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort | comm -23 /tmp/media-before - | wc -l | grep -qx 0")
+        laptop_up()
+        tok = {"owner": token("indegrowl"), "bhavana": token("lunastixx")}
+        for who, me in MXID.items():
+            assert room_i in joined(tok[who]), f"{me} is not in the imported room"
+            other = lun if me == ind else ind
+            direct = ok(laptop, "GET", f"{HS}/_matrix/client/v3/user/{q(me)}/account_data/m.direct", token=tok[who])
+            assert room_i in direct.get(other, []), f"{me}: not in m.direct"
+            code, _ = req(laptop, "GET", f"{HS}/_matrix/client/v3/pushrules/global/room/{q(room_i)}", token=tok[who])
+            assert code == 404, f"{me}: push rule left: {code}"
+
+        # The room as the plan sets it up.
+        state = ok(laptop, "GET", f"{HS}/_matrix/client/v3/rooms/{q(room_i)}/state", token=tok["owner"])
+        kinds = {e["type"] for e in state}
+        assert "m.room.encryption" not in kinds, "the imported room is encrypted"
+        assert not kinds & {"m.room.name", "m.room.avatar"}, "the room has a name or avatar"
+        create = [e for e in state if e["type"] == "m.room.create"][0]
+        assert create["sender"] == ind, f"created by {create['sender']}"
+        vis = [e for e in state if e["type"] == "m.room.history_visibility"][0]
+        assert vis["content"]["history_visibility"] == "shared"
+        members = {e["state_key"]: e["content"]["membership"] for e in state if e["type"] == "m.room.member"}
+        assert members == {ind: "join", lun: "join"}, members
+        assert [e for e in state if e["type"] == "m.room.member" and e["state_key"] == lun][0]["sender"] == lun
+
+        # Every fixture message, as each account sees it.
+        evs = timeline(tok["bhavana"], room_i)
+        assert len(evs) == len(timeline(tok["owner"], room_i))
+        by = {}
+        for e in evs:
+            t = e.get("content", {}).get("org.indehome.import")
+            if isinstance(t, dict):
+                key = (t["id"], t["part"])
+                assert key not in by, f"duplicate {key}"
+                by[key] = e
+        ids = {}
+        for m in expected:
+            ev = by.get((m["id"], "msg"))
+            assert ev is not None, f"{m['id']} missing"
+            assert ev["sender"] == MXID[m["sender"]], f"{m['id']}: sender {ev['sender']}"
+            assert ev["origin_server_ts"] == m["ts"], f"{m['id']}: ts {ev['origin_server_ts']} != {m['ts']}"
+            ids[m["id"]] = ev["event_id"]
+        n_reply = n_edit = n_react = n_media = n_once = n_call = 0
+        for m in expected:
+            ev = by[(m["id"], "msg")]
+            c = ev["content"]
+            rel = c.get("m.relates_to", {}).get("m.in_reply_to", {}).get("event_id")
+            if m["reply_to"]:
+                assert rel == ids[m["reply_to"]], f"{m['id']}: reply does not point at {m['reply_to']}"
+                target = ok(laptop, "GET", f"{HS}/_matrix/client/v3/rooms/{q(room_i)}/event/{q(rel)}", token=tok["owner"])
+                assert target["content"]["org.indehome.import"]["id"] == m["reply_to"]
+                n_reply += 1
+            else:
+                assert rel is None, f"{m['id']}: unexpected reply"
+            if m["edited_ts"] is not None:
+                ed = by[(m["id"], "edit")]
+                assert ed["content"]["m.relates_to"] == {"rel_type": "m.replace", "event_id": ev["event_id"]}, f"{m['id']}: edit"
+                assert ed["sender"] == ev["sender"] and ed["origin_server_ts"] == m["edited_ts"], f"{m['id']}: edit"
+                n_edit += 1
+            for i, (who, ts) in enumerate(m["reactions"]):
+                rx = by[(m["id"], f"reaction:{i}")]
+                assert rx["type"] == "m.reaction" and rx["sender"] == MXID[who] and rx["origin_server_ts"] == ts, f"{m['id']}: reaction {i}"
+                assert rx["content"]["m.relates_to"]["rel_type"] == "m.annotation"
+                assert rx["content"]["m.relates_to"]["event_id"] == ev["event_id"]
+                n_react += 1
+            if m["sha256"]:
+                media_id = c["url"].split("/")[-1]
+                assert c["url"].startswith(f"mxc://{server}/"), f"{m['id']}: url"
+                code, _ = req(laptop, "GET", f"{HS}/_matrix/client/v1/media/download/{server}/{media_id}", token=tok["bhavana"])
+                assert code == 200, f"{m['id']}: download {code}"
+                assert laptop.succeed("sha256sum < /tmp/body").split()[0] == m["sha256"], f"{m['id']}: media bytes differ"
+                n_media += 1
+            if m["missing"] == "view_once":
+                lines = c["body"].split("\n")[:2]
+                assert c["msgtype"] == "m.notice" and any(x.startswith("🔒 View-once") for x in lines), f"{m['id']}: view-once notice"
+                n_once += 1
+            if m["kind"] == "call":
+                assert c["msgtype"] == "m.notice" and c["body"].startswith(("📞", "📹")), f"{m['id']}: call notice"
+                n_call += 1
+        assert n_reply and n_edit and n_react and n_once and n_call, (n_reply, n_edit, n_react, n_once, n_call)
+        images = [m for m in expected if m["sha256"] and m["media_kind"] == "image"]
+        assert images and n_media == sum(1 for m in expected if m["sha256"]), n_media
+        print(f"checked {len(expected)} messages: {n_reply} replies, {n_edit} edits, {n_react} reactions, "
+              f"{n_media} media ({len(images)} images), {n_once} view-once, {n_call} calls")
+
+        # Read up to the last event, for both accounts.
+        last = expected[-1]
+        last_part = (["msg"] + (["edit"] if last["edited_ts"] is not None else [])
+                     + [f"reaction:{i}" for i in range(len(last["reactions"]))])[-1]
+        last_ev = by[(last["id"], last_part)]["event_id"]
+        assert evs[-1]["event_id"] == last_ev, "the room's last event is not the import's"
+        filt = q(json.dumps({"room": {"rooms": [room_i], "timeline": {"limit": 1}}}))
+        for who, me in MXID.items():
+            fr = ok(laptop, "GET", f"{HS}/_matrix/client/v3/user/{q(me)}/rooms/{q(room_i)}/account_data/m.fully_read", token=tok[who])
+            assert fr["event_id"] == last_ev, f"{me}: m.fully_read is not the last event"
+            sync = ok(laptop, "GET", f"{HS}/_matrix/client/v3/sync?filter={filt}", token=tok[who])
+            eph = sync["rooms"]["join"][room_i]["ephemeral"]["events"]
+            receipts = [e["content"] for e in eph if e["type"] == "m.receipt"]
+            assert any(me in r.get(last_ev, {}).get("m.read", {}) for r in receipts), f"{me}: m.read is not the last event"
+
+    with subtest("rollback_after_import"):
+        capture(laptop, "matrix-move rollback")
+        laptop_up()
+        rooms = joined(token("indegrowl"))
+        assert room_i not in rooms, "the imported room survived the rollback"
+        assert snap_room in rooms, "the snapshot room is gone"
+
+    with subtest("nothing_private_anywhere"):
+        for node in (laptop, build):
+            node.succeed("journalctl --no-pager -o verbose | grep -q .")  # the journal is there
+            node.fail("journalctl --no-pager -o verbose | grep -aq SECRET-")
+        build.succeed("ls /work/*.err")
+        build.fail("grep -aq SECRET- /work/*.err /work/state.sqlite")
+        laptop.fail("grep -aqs SECRET- /var/lib/matrix-move/*.err")
+        assert captured and not [out for out in captured if "SECRET-" in out], "an output quotes the fixtures' text"
   '';
 }
