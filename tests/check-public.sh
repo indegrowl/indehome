@@ -56,24 +56,18 @@ out=$("$T/clone/scripts/check-public.sh" 2>&1); rc=$?
 check value_in_history_fails '[ $rc -ne 0 ] && grep -q wifi_ssid <<<"$out"'
 rm -rf "$T"
 
-# matrix_domain: checked everywhere except the history and the one media-spec file (exception list).
+# matrix_domain (the Matrix server name): checked like every other secret, history included.
 echo "chat server at $D" > $scratch && git add -N $scratch
 out=$(scripts/check-public.sh 2>&1); rc=$?
 check domain_in_new_file_fails '[ $rc -ne 0 ] && grep -q matrix_domain <<<"$out" && ! grep -q "$D" <<<"$out"'
 git rm -q --cached $scratch; rm -f $scratch
 
-SPEC=docs/superpowers/specs/2026-12-04-media-stack-design.md
 T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scripts/"
-( cd "$T/clone" && echo "domain is $D" >> $SPEC && git commit -qam "domain in media spec" )
-out=$("$T/clone/scripts/check-public.sh" 2>&1); rc=$?
-check domain_in_media_spec_allowed '[ $rc -eq 0 ]'
-rm -rf "$T"
-
-T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scripts/"
-( cd "$T/clone" && echo "domain is $D" > old.txt && git add old.txt && git commit -qm leak \
+( cd "$T/clone" && echo "server name is $D" > old.txt && git add old.txt && git commit -qm leak \
   && git rm -q old.txt && git commit -qm unleak )
 out=$("$T/clone/scripts/check-public.sh" 2>&1); rc=$?
-check domain_in_history_allowed '[ $rc -eq 0 ]'
+check domain_in_history_fails '[ $rc -ne 0 ] && grep -q "matrix_domain appears in the commit history" <<<"$out" &&
+  ! grep -q "$D" <<<"$out"'
 rm -rf "$T"
 
 echo "$fails failed"; [ $fails -eq 0 ]
