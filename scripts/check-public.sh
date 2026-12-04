@@ -14,6 +14,10 @@ secrets=$(sh -c "$SECRETS_CMD") || { echo "check-public: could not read secrets"
 # name<TAB>value lines; values shorter than 6 characters are too generic to search for.
 pairs=$(printf '%s\n' "$secrets" | sed -nE 's/^([a-z_]+):[[:space:]]*(.*)$/\1\t\2/p' |
   while IFS=$'\t' read -r name value; do
+    # Kept secret but not searched for: the value is the owner's public handle, which the repo
+    # already shows (domain, git author). Still in secrets.yml so the repo never says which
+    # trackers the owner uses.
+    case $name in rutracker_username) continue ;; esac
     value=${value#\"}; value=${value%\"}; value=${value#\'}; value=${value%\'}
     [ ${#value} -ge 6 ] && printf '%s\t%s\n' "$name" "$value"
     # The VPS address on its own, without the port.

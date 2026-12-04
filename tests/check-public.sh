@@ -24,6 +24,14 @@ out=$(scripts/check-public.sh 2>&1); rc=$?
 check vps_ip_without_port_fails '[ $rc -ne 0 ] && grep -q wg_endpoint <<<"$out"'
 git rm -q --cached $scratch; rm -f $scratch
 
+# rutracker_username is the owner's public handle: never searched for.
+export SECRETS_CMD="printf 'wifi_ssid: $SSID\nrutracker_username: $SSID\n'"
+echo "router is $SSID" > $scratch && git add -N $scratch
+out=$(scripts/check-public.sh 2>&1)
+check rutracker_username_not_searched '! grep -q rutracker_username <<<"$out" && grep -q wifi_ssid <<<"$out"'
+git rm -q --cached $scratch; rm -f $scratch
+export SECRETS_CMD="printf 'wifi_ssid: $SSID\nwg_endpoint: $IP:51820\nwifi_psk: \"\"\n'"
+
 # A value committed once and removed later is still in the history that gets pushed.
 T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scripts/"
 ( cd "$T/clone" && echo "router is $SSID" > old.txt && git add old.txt && git commit -qm leak \
