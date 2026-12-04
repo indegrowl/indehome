@@ -148,6 +148,8 @@ for a in radarr sonarr; do
   dchk $a 'map (c: [ c.name c.implementation c.enable c.priority c.removeCompletedDownloads c.removeFailedDownloads c.secretFields ]) d.downloadClients' \
     '[["qBittorrent","QBittorrent",true,1,true,true,{"password":"/run/secrets/qbittorrent_password"}]]'
   dchk $a 'builtins.filter (n: builtins.match "(.*[Pp]assword.*|.*[Aa]pi[Kk]ey.*)" n != null) (builtins.attrNames (builtins.head d.downloadClients).fields)' '[]'
+  # Last in each run: Prowlarr's indexer sync, over the bridge, its key only as a /run/secrets path.
+  dchk $a 'd.indexerSync' '{"apiKeyFile":"/run/secrets/prowlarr_api_key","url":"http://192.168.15.1:9696"}'
   dchk $a 'd.mediaManagement.copyUsingHardlinks && !d.mediaManagement.importExtraFiles && !d.mediaManagement.setPermissionsLinux && d.mediaManagement.recycleBin == "" && d.mediaManagement.minimumFreeSpaceWhenImporting == 10240' 'true'
 done
 dchk radarr '(builtins.head d.downloadClients).fields' '{"host":"192.168.15.1","movieCategory":"movies","port":8080,"useSsl":false,"username":"admin"}'

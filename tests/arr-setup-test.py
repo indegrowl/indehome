@@ -20,6 +20,7 @@ apiKey fields (not username), and requires forceSave on download client writes.
 import copy
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,7 @@ class Fake:
         self.proxies = []
         self.indexers = []
         self.applications = []
+        self.commands = []   # POST /command bodies, in order
         self.host = {"id": 1, "authenticationMethod": "none", "authenticationRequired": "enabled",
                      "username": "", "password": "", "passwordConfirmation": "", "port": 9696}
         self.fail = 0        # answer 503 this many more times
@@ -149,6 +151,13 @@ class Fake:
                     if method == "PUT" and len(p) > 5:
                         fake.host = body
                         return self.reply(202, body)
+                if kind == "command" and rest is None:
+                    if method == "GET":
+                        return self.reply(200, fake.commands)
+                    if method == "POST":
+                        c = dict(body, id=fake.new_id(), status="queued")
+                        fake.commands.append(c)
+                        return self.reply(201, c)
                 if kind == "tag":
                     if method == "GET":
                         return self.reply(200, fake.tags)
@@ -851,6 +860,75 @@ class ServarrTest(unittest.TestCase):
         self.run_ok()
         with open(self.p("state.json")) as f:
             self.assertIn("radarr/downloadclient/qBittorrent/password", json.load(f))
+
+    # indexerSync: after the app's setup, Prowlarr is asked to push its indexers (ApplicationIndexerSync).
+    SYNC_LINE = "arr-setup: radarr: asked Prowlarr to sync its indexers"
+
+    def with_prowlarr(self):
+        prowlarr = Fake()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), prowlarr.handler())
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.servers.append(server)
+        self.write("prowlarr_key", KEY + "\n")
+        self.decl["radarr"]["indexerSync"] = {"url": "http://127.0.0.1:%d" % server.server_address[1],
+                                              "apiKeyFile": self.p("prowlarr_key")}
+        return prowlarr
+
+    def test_indexer_sync_asked_last(self):
+        prowlarr = self.with_prowlarr()
+        r = self.run_ok()
+        self.assertEqual([c["name"] for c in prowlarr.commands], ["ApplicationIndexerSync"])
+        # With Prowlarr's key, at /api/v1, and after everything else (the last line out).
+        self.assertEqual([(m, p) for m, p, _ in prowlarr.requests if m != "GET"], [("POST", "/api/v1/command")])
+        lines = r.stdout.strip().splitlines()
+        self.assertEqual(lines[-1], self.SYNC_LINE)
+        self.assertTrue(lines[0].startswith("changed: radarr "), lines)
+        self.assertNotIn(KEY, self.output)
+
+    def test_indexer_sync_not_a_change(self):
+        prowlarr = self.with_prowlarr()
+        self.run_ok()
+        r = self.run_ok()
+        # Asked again on every run, informational: "unchanged" still follows.
+        self.assertEqual(r.stdout.strip().splitlines(), [self.SYNC_LINE, "unchanged"])
+        self.assertEqual(len(prowlarr.commands), 2)
+
+    def test_indexer_sync_waits_for_prowlarr(self):
+        prowlarr = self.with_prowlarr()
+        prowlarr.fail = 3
+        self.run_ok()
+        self.assertEqual([c["name"] for c in prowlarr.commands], ["ApplicationIndexerSync"])
+
+    def test_indexer_sync_prowlarr_down_fails(self):
+        self.with_prowlarr()
+        # Nothing listens there: everything else is applied, then the run fails (retried by systemd).
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        self.decl["radarr"]["indexerSync"]["url"] = "http://127.0.0.1:%d" % port
+        r = self.run_script(wait="2")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("arr-setup: radarr indexer sync: Prowlarr did not answer within 2s", r.stderr)
+        self.assertIn("failed: radarr indexer sync", r.stderr)
+        self.assertEqual(len(self.fake.clients), 1)
+        self.assertEqual([x["path"] for x in self.fake.roots], ["/srv/media/movies"])
+
+    def test_indexer_sync_bad_key_fails(self):
+        prowlarr = self.with_prowlarr()
+        self.write("prowlarr_key", "wrong\n")
+        r = self.run_script(wait="2")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("radarr indexer sync", r.stderr)
+        self.assertEqual(prowlarr.commands, [])
+
+    def test_indexer_sync_skipped_after_a_failure(self):
+        prowlarr = self.with_prowlarr()
+        self.decl["radarr"]["downloadClients"][0]["fields"]["nonsuchfield"] = "x"
+        r = self.run_script()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(prowlarr.commands, [])
+        self.assertNotIn("indexer sync", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

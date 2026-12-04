@@ -4,7 +4,7 @@
 # app's qBittorrent client passes the app's own test against the real qBittorrent; Prowlarr's two
 # applications reach the apps from inside surf and the apps call Prowlarr back (the indexers
 # themselves can't be saved offline: checked on the laptop), also when prowlarr-setup ran while
-# the apps were down; Recyclarr builds the declared profiles from a pinned TRaSH Guides checkout, a failed sync
+# the apps were down, after which each app's setup makes Prowlarr start an indexer sync; Recyclarr builds the declared profiles from a pinned TRaSH Guides checkout, a failed sync
 # leaves the apps and setups alone, and Radarr's profile language ends up Any even when the
 # profiles appear after radarr-setup ran; an import hardlinks from downloads/ (group media under
 # the apps' PrivateUsers hardening); the web pages answer the LAN only; no test secret reaches
@@ -142,8 +142,10 @@ pkgs.testers.runNixOSTest {
     inherit (fixture) vpn lan outside;
   };
   testScript = ''
+    import calendar
     import json
     import re
+    import time
     import shlex
     from datetime import timedelta
 
@@ -288,9 +290,26 @@ pkgs.testers.runNixOSTest {
         out = last_run("prowlarr-setup.service")
         print(out)
         assert "changed: application Sonarr" in out, out
+        # Prowlarr's sync on add failed (the apps were down) and it backs off: each app's setup
+        # ends by asking Prowlarr for an ApplicationIndexerSync, which it starts at once.
+        t0 = int(laptop.succeed("date -u +%s").strip())
         laptop.succeed("systemctl start radarr.service sonarr.service")
         setup_finished("radarr")
         setup_finished("sonarr")
+        for app in ["radarr", "sonarr"]:
+            out = last_run(f"{app}-setup.service")
+            assert f"arr-setup: {app}: asked Prowlarr to sync its indexers" in out, out
+        def sync_started():
+            # started: Prowlarr's UTC time, ISO with fractional seconds; compared to the second.
+            return [c for c in api("prowlarr", "/command")
+                    if c.get("name") == "ApplicationIndexerSync" and c.get("started")
+                    and calendar.timegm(time.strptime(c["started"][:19], "%Y-%m-%dT%H:%M:%S")) >= t0]
+        for _ in range(60):
+            if sync_started():
+                break
+            laptop.sleep(1)
+        assert sync_started(), api("prowlarr", "/command")
+        print("indexer syncs:", [(c["started"], c.get("trigger"), c.get("status")) for c in sync_started()])
         laptop.succeed("systemctl restart prowlarr-setup.service")
         setup_finished("prowlarr")
         print(last_run("prowlarr-setup.service"))

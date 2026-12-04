@@ -11,7 +11,10 @@
 # owner's password), the qBittorrent download client, the root folder, media management and
 # naming. Each renders only its own app and keeps its own state file, so the three setups never
 # race on one file. Prowlarr's part gains the two "applications" (full sync), so its indexers
-# appear in both apps.
+# appear in both apps. Each app's setup ends by asking Prowlarr for a sync (ApplicationIndexerSync
+# at 192.168.15.1:9696): on the first deploy Prowlarr adds the applications while the apps are
+# still migrating, its sync on add fails and it would back off for hours. Prowlarr unreachable
+# fails the setup like any other item (retried every 30 s).
 #
 # Quality rules come from Recyclarr (TRaSH Guides presets): Radarr "HD Bluray + WEB", Sonarr
 # "WEB-1080p", each with "Language: Not Original" at -10000, plus an "Any language" copy of each
@@ -153,12 +156,20 @@ let
           minimumFreeSpaceWhenImporting = 10240; # MB
         } // a.mediaManagement;
         inherit (a) naming;
+        # Last in each run: Prowlarr's ApplicationIndexerSync, so the indexers reach the app even
+        # when Prowlarr's sync on add failed (first deploy: the app was still migrating) and
+        # Prowlarr backed off. The host reaches Prowlarr over the bridge (192.168.15.5 is in surf's
+        # allowedIngress).
+        indexerSync = {
+          url = "http://192.168.15.1:${toString prowlarrPort}";
+          apiKeyFile = config.indehome.prowlarr.apiKeyFile;
+        };
       } // a.extra;
 
       # As prowlarr-setup, but on the host (reaches the app at 127.0.0.1 and qBittorrent over the
       # bridge), with its own state file.
       systemd.services."${name}-setup" = {
-        description = "Apply the declared ${name} setup (login, download client, root folder, files, naming)";
+        description = "Apply the declared ${name} setup (login, download client, root folder, files, naming, indexer sync)";
         # After Recyclarr, so the first run already finds its profiles. Wants, not Requires: a
         # failed sync doesn't stop the setup, and a hung one is cut off by its TimeoutStartSec.
         # Recyclarr (oneshot, nothing pulls the setups back in) runs again with each start of

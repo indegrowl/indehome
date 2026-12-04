@@ -11,7 +11,8 @@ Env:   ARR_SETUP_STATE  state file (default /var/lib/arr-setup/state.json), mode
        ARR_SETUP_WAIT   seconds to wait for the API to answer (default 120)
 Output: "changed: <what>" per change, "unchanged" when nothing changed. A proxy or indexer that
 fails is reported ("arr-setup: <what>: <error>") and the others are still applied; the exit
-status is then non-zero.
+status is then non-zero. Lines "arr-setup: ..." on stdout are informational (a profile not
+there yet, the indexer sync asked of Prowlarr) and are not changes: "unchanged" still follows.
 
 Secrets are read from files and never printed: every secret read in the run is replaced by ***
 in error messages (Prowlarr's validation errors can echo a submitted value). Prowlarr masks
@@ -283,12 +284,18 @@ def ensure_provider(api, path, d, what, current, schemas, state, report, key_pre
 
 
 def setup_servarr(app, decl, state, report, failed):
-    """Radarr or Sonarr: login, download clients, root folders, media management, naming, and the
-    language of named quality profiles (qualityProfileLanguages, Radarr).
+    """Radarr or Sonarr: login, download clients, root folders, media management, naming, the
+    language of named quality profiles (qualityProfileLanguages, Radarr), and last, when declared
+    (indexerSync: Prowlarr's url and apiKeyFile), Prowlarr's ApplicationIndexerSync command.
     Changes and failures are named "<app> <what>"; state keys are <app>/downloadclient/<name>/<field>."""
     outer_report, outer_failed = report, failed
+    failures = []
     report = lambda what: outer_report("%s %s" % (app, what))
-    failed = lambda what, e: outer_failed("%s %s" % (app, what), e)
+
+    def failed(what, e):
+        failures.append(what)
+        outer_failed("%s %s" % (app, what), e)
+
     api = Api(decl["url"], read_secret(decl["apiKeyFile"]), decl["apiBase"])
     api.wait(int(os.environ.get("ARR_SETUP_WAIT", "120")), app.capitalize())
     write_login(api, decl.get("login"))
@@ -360,6 +367,21 @@ def setup_servarr(app, decl, state, report, failed):
                 report("profile %s language" % name)
         except ERRORS as e:
             failed("profile languages", e)
+
+    # Last, and only after a run with no failure: ask Prowlarr to push its indexers to the apps
+    # now. On the first deploy Prowlarr adds the application while the app is still migrating,
+    # its sync on add fails and it backs off for hours; this sync is what brings the indexers.
+    # Not a change (it is asked on every run): an informational line, and "unchanged" still
+    # follows when nothing else changed. Prowlarr down or refusing: a failure like any other.
+    sync = decl.get("indexerSync")
+    if sync and not failures:
+        try:
+            prowlarr = Api(sync["url"], read_secret(sync["apiKeyFile"]))
+            prowlarr.wait(int(os.environ.get("ARR_SETUP_WAIT", "120")), "Prowlarr")
+            prowlarr.call("POST", "/command", {"name": "ApplicationIndexerSync"})
+            print("arr-setup: %s: asked Prowlarr to sync its indexers" % app, flush=True)
+        except ERRORS as e:
+            failed("indexer sync", e)
 
 
 APPS = {"prowlarr": setup_prowlarr, "radarr": functools.partial(setup_servarr, "radarr"),
