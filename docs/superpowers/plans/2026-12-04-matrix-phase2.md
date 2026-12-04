@@ -28,6 +28,7 @@
 - Both accounts are muted in the room while posting (`PUT /pushrules/global/room/{roomId}` `{"actions": []}`, deleted at the end). At the end, both accounts' `m.fully_read` and `m.read` are set to the last event.
 - Exact copy: `"🔒 View-once photo"`, `"🔒 View-once video"`, `"📷 Photo not available"`, `"🎥 Video not available"`, `"🎤 Voice message not available"`, `"📎 File not available"`, `"📞 Call, <n> min"`, `"📹 Video call, <n> min"`, `"📞 Missed call"` (`<1 min` under 60 s, otherwise rounded up), `"Forwarded from <name>"` / `"Forwarded"`. A caption goes on the next line.
 - The move never deletes media on the laptop (it only adds files) and never touches MAS or its database.
+- **Every long step always shows an estimate of the time remaining** (owner, 2026-12-04): `matrix-move`'s dump, restore and media copy show bytes done, rate and ETA on stderr (`pv -s <expected bytes>`: the database size from `pg_database_size` for a dump, the dump file's size for a restore; `rsync --info=progress2` for media), and the importer's progress line includes the ETA from the recent send rate.
 - Every reviewer subagent runs on Opus.
 
 ## Review Focus
@@ -80,6 +81,7 @@ The spec leaves three things that only real services can settle. Can an appservi
     - `apply BUILD_DIR`: requires `$DIR/snapshot.dump` and Synapse stopped. It checks `BUILD_DIR/build.dump` with `pg_restore --list`, then `dropdb`, `createdb -O matrix-synapse`, and `pg_restore --exit-on-error` from stdin. On any error it stops without starting Synapse and prints `matrix-move: restore failed; run 'matrix-move rollback'`. It then copies `BUILD_DIR/media_store/` into the media store with `rsync -a --ignore-existing` (no deletes), `chown -R matrix-synapse:matrix-synapse`, and starts Synapse.
     - `rollback`: stops Synapse, restores `$DIR/snapshot.dump` the same way, and starts Synapse. Media added by `apply` stays; it's unreferenced and harmless.
     - Every command is `set -euo pipefail`, logs to stderr, and never prints database contents.
+    - Dump, restore and media copy always show progress with an ETA on stderr: `pg_dump … | pv -s <pg_database_size> > file`, `pv -s <file size> file | pg_restore …`, `rsync --info=progress2`. `pv` is a runtime dependency.
 
 - [ ] **Step 1: Write the options checks** in `tests/matrix-options.sh`. Every existing Synapse check still passes (the settings moved, not changed). Add:
   ```
@@ -106,6 +108,7 @@ The spec leaves three things that only real services can settle. Can an appservi
   - `move_stops_on_restore_error`: a `pg_restore` stub failing with exit 1 → non-zero exit, the message names `matrix-move rollback`, and no `systemctl start matrix-synapse`.
   - `apply_never_deletes_media`: the `rsync` argv has `--ignore-existing` and no `--delete*`.
   - `rollback_restores_snapshot`: `pg_restore` reads `snapshot.dump`, then Synapse starts.
+  - `shows_eta`: `pv` runs with `-s <size>` in front of every `pg_restore` and after `pg_dump`, and `rsync` has `--info=progress2`.
 - [ ] **Step 3: Run** `scripts/nix.sh sh tests/matrix-options.sh` and `bash tests/matrix-move.sh pkgs/matrix-move.sh`. Expected: the new checks FAIL.
 - [ ] **Step 4: Implement** the files above and add `nixosConfigurations.matrix-build` (`hosts/matrix-build`), `checks.matrix-move` (shellcheck + `tests/matrix-move.sh`, like `db-dump`) and `checks.matrix-build-vm` to `flake.nix`. Run both again. Expected: PASS, and `scripts/nix.sh nix build -L .#checks.x86_64-linux.matrix` still passes.
 - [ ] **Step 5: Write `tests/matrix-build.nix`** with two nodes: `laptop` (as in `tests/matrix.nix`, without `vps`, `lan` or WireGuard, plus `matrix-move` and `mas-admin`) and `build` (`modules/matrix-build.nix`, with `/work` a plain directory and the stand-in server `matrix.home.test`, and a test registration and runtime file written by the test). The nodes share a VLAN, and the test script copies files between them with `copy_from_machine`/`copy_to_machine`-style helpers through the driver. Subtests:
@@ -355,7 +358,7 @@ Types: 0 text; 1 image; 2 audio (voice when under `WhatsApp Voice Notes` or opus
 - upload media through `state.upload()` (the hash is recorded with its mxc before the send);
 - send the message (`ts=m.ts`), then the edit (`ts=m.edited_ts`), then each reaction (`ts=max(r.ts, m.ts)`), recording each part as soon as it returns;
 - a `reply_to` not recorded for this room → no relation;
-- progress every 1,000 messages: `"<n>/<total> <YYYY-MM>"`.
+- progress every 1,000 messages: `"<n>/<total> <YYYY-MM> <rate>/s ETA <h>h<mm>m"`, the rate over the last 1,000 messages (a test with a fake clock pins the ETA).
 
 - [ ] **Step 1: Write the failing tests** against `fake_synapse.FakeSynapse`, a `ThreadingHTTPServer` in a thread like `tests/arr-setup-test.py`. It handles whoami, createRoom, join, send (txn dedup per user), upload, account data, push rules, read_markers and messages, and records every request. It can fail the next N requests with 502, refuse connections, answer 429 with `retry_after_ms`, or drop the response of the Nth send after storing it.
   - `import_end_to_end`: the fixtures → `start`/`run`/`finish` → one event per message, in merged order; each `ts` and `user_id` is right; reply, edit and reaction point to the right events; each distinct file is uploaded once.
