@@ -1,6 +1,6 @@
 # indehome media stack: roadmap
 
-Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 (Surfshark + qBittorrent) built 2026-12-04; step 3 (Prowlarr + FlareSolverr) designed
+Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 (Surfshark + qBittorrent) built 2026-12-04; step 3 (Prowlarr + FlareSolverr) built 2026-12-04
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md), started before phase 2 (external storage): media starts on the internal SSD inside a capped image (step 1) and moves to the enclosure later.
 
@@ -193,7 +193,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 ### Left to the builder
 The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any adjustments to the module's hardening (`RestrictNamespaces`, `PrivateNetwork`); the VM test's topology.
 
-## Step 3: Prowlarr + FlareSolverr (design, 2026-12-04)
+## Step 3: Prowlarr + FlareSolverr (built 2026-12-04)
 
 **Intent:** searching for releases goes through Surfshark only, like downloading does. Prowlarr's whole setup (login, FlareSolverr, indexers) lives in the repo, so a new laptop gets it from a deploy. This step also starts the **setup step** the roadmap planned for step 4: it covers Prowlarr now, and Radarr and Sonarr join it later.
 
@@ -269,6 +269,27 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 ### Notes from the design review
 - **Password hand-off (Claude's call):** the first build task puts the owner's Prowlarr password into `secrets.yml`. If the building session can't see the 2026-12-04 chat, it asks the owner again. It never generates one.
 - **For step 4:** the old Prowlarr also had Sonarr and Radarr as "Applications" (full sync). Steps 4 and 5 declare them through the same setup script.
+
+### Built and checked on the laptop (2026-12-04)
+- The first run created the `flaresolverr` tag, the FlareSolverr proxy and all six indexers. The API shows them as declared: all enabled, priority 25, the tag on exactly 1337x, EZTV and RuTracker, and the proxy at `http://127.0.0.1:8191/` with a 60 s timeout.
+- A second run (`systemctl restart prowlarr-setup.service`) printed `unchanged`.
+- `http://192.168.1.5:9696`: `admin` with the owner's password logs in, a wrong password is refused, and through the VPS tunnel the page is unreachable.
+- A "Sintel" search returned 39 results: The Pirate Bay 37, YTS 1, Nyaa 1.
+- **Indexer tests:** The Pirate Bay, YTS and Nyaa pass. **1337x, EZTV and RuTracker fail.** Cloudflare shows its "Just a moment…" check to Surfshark Singapore, and FlareSolverr times out after 60 s every time. Accepted and written down as the owner decided; fixing it is its own task (for example, trying RuTracker without FlareSolverr, or another Surfshark server). Nothing is routed around the VPN.
+- The owner checked the namespace's public IP with sudo.
+- Changes made during the build and review:
+  - Prowlarr 3.0 tests an indexer's connection when it is created, so the script creates each indexer switched off, then switches it on.
+  - The setup service stays "active" after a run, so a deploy that changes the declaration re-runs it.
+  - It retries every 30 s for up to 20 tries, then shows up as failed.
+  - One indexer's error doesn't stop the others.
+  - Error output never includes secrets.
+  - The service runs with no capabilities.
+  - The leak check skips `rutracker_username`: it is the owner's public handle (`indegrowl`), already all over the repo. It stays in `secrets.yml`, so the repo never says which trackers the owner uses.
+- **Known follow-ups:**
+  - the VM test's acceptance of the activation's exit status 2 is loose;
+  - re-running the setup after Prowlarr crashes and restarts on its own is untested;
+  - after the setup gives up, `systemctl reset-failed prowlarr-setup` is needed before a deploy re-runs it;
+  - select-type indexer options are stored as positions in the indexer definitions Prowlarr downloads, so an upstream change could shift them.
 
 ### Left to the builder
 - The exact Prowlarr API payload field names for this nixpkgs version (read from a fresh instance's `/api/v1/indexer/schema`).
