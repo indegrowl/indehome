@@ -9,6 +9,7 @@
     ../../modules/laptop-server.nix
     ../../modules/deploy.nix
     ../../modules/backup.nix
+    ../../modules/media-storage.nix
   ];
 
   # The VPS's WireGuard public key (public; from /etc/wireguard/vps.pub on the VPS).

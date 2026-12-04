@@ -1,0 +1,9 @@
+# Checks that modules/media-storage.nix is set up on the laptop as the spec says. Run: scripts/nix.sh sh tests/media-storage-options.sh
+c=.#nixosConfigurations.indehome.config
+r=0
+chk() { v=$(nix eval --json "$c.$1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1 = $v (want $2)"; r=1; fi; }
+nix eval --raw "$c.systemd.units.\"srv-media.mount\".text" 2>/dev/null | grep -qx 'What=/srv/media.img' && echo "ok   /srv/media mounts /srv/media.img" || { echo "FAIL /srv/media mounts /srv/media.img"; r=1; }
+chk indehome.media.imageSize '"256G"'
+chk users.groups.media.gid 2000
+chk services.restic.backups.drive.paths '["/home","/var/lib"]'
+exit $r
