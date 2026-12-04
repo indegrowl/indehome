@@ -1,6 +1,6 @@
 # indehome media stack: roadmap
 
-Date: 2026-12-04 · Status: roadmap agreed; step 1 proposed, not yet approved
+Date: 2026-12-04 · Status: roadmap agreed; step 1 (media storage + own Google OAuth client) proposed, not yet approved
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md), started before phase 2 (external storage): media starts on the internal SSD inside a capped image (step 1) and moves to the enclosure later.
 
@@ -52,7 +52,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 
 - **Media lives under `/srv/media`, capped at 256 GB. (owner)** See step 1.
 - **Music is backed up to Drive. (owner)** `/srv/media/music` joins the backup in step 10. Movies, TV and downloads are not backed up.
-- Before music goes in, backups move off rclone's shared Google app to the owner's own OAuth client (step 9): the 2026-12-04 nightly backup already hit "Quota exceeded … requests per minute" on the shared app (it succeeded after retries).
+- Backups move off rclone's shared Google app to the owner's own OAuth client **in step 1 (owner, 2026-12-04; was step 9)**: the 2026-12-04 nightly backup already hit "Quota exceeded … requests per minute" on the shared app (it succeeded after retries).
 
 ## Approaches considered
 
@@ -70,7 +70,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 
 | Step | What | Done when |
 |---|---|---|
-| **1. Media storage** | Capped image, folder layout, shared group (below) | folders exist with the right owners; the cap holds; hardlinks work |
+| **1. Media storage + own Google OAuth client** | Capped image, folder layout, shared group; backups switched to the owner's own Google Cloud OAuth client with full Drive access (below) | folders exist with the right owners; the cap holds; hardlinks work; a backup through the new client adds a snapshot to the existing store |
 | **2. Surfshark + qBittorrent** | VPN-Confinement namespace with Surfshark's key from `secrets.yml`; qBittorrent inside it with its own password; web page on the LAN | qBittorrent's public IP is Surfshark's; with Surfshark down, nothing leaks |
 | **3. Prowlarr + FlareSolverr** | Both inside the VPN namespace; indexers declared, RuTracker included | an indexer search returns results through the VPN |
 | **4. Radarr + the setup step** | First declared wiring (qBittorrent, Prowlarr, root folder), Recyclarr quality rules, the VM test | VM test passes; a freely licensed Blender film downloads and is hardlinked into `movies/` |
@@ -83,11 +83,10 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 | Step | What |
 |---|---|
 | **8. Seerr** | `seer.indegrowl.com`, Jellyfin sign-in, only the owner auto-approved |
-| **9. Own Google OAuth client for backups** | Replaces rclone's shared app (consent screen "In production") before backups grow |
-| **10. Music** | Lidarr + slskd + Soularr (packaged here), lossy only, `/srv/media/music` backed up, Symfonium through Jellyfin |
+| **9. Music** | Lidarr + slskd + Soularr (packaged here), lossy only, `/srv/media/music` backed up, Symfonium through Jellyfin |
 | **Maybe** | Pokémon Horizons sync, ported from the old stack (owner to decide) |
 
-## Step 1: media storage (proposal, awaiting approval)
+## Step 1a: media storage (proposal, awaiting approval)
 
 - **The cap:** a 256 GB ext4 disk image, `/srv/media.img`, on the internal SSD, mounted at `/srv/media`. Hard cap: when full, downloads fail and the root filesystem (433 GB free on 2026-12-04) keeps at least ~177 GB. One filesystem, so hardlinks between `downloads/` and the library folders work. The file is sparse and grows as media arrives; the loop mount passes discards, so the weekly `fstrim` gives deleted space back.
 - **Second guard:** each *arr app's "minimum free space" setting (from step 4 on), so grabs stop before the image is full.
@@ -96,3 +95,37 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 - **Backup:** `/srv` is already outside the backup paths, so the image is never uploaded.
 - **Ruled out:** ext4 quotas on the root filesystem (enabling them needs the root partition unmounted, meaning a session at the laptop); shrinking the partition (same, and riskier); only the apps' own limits (soft; qBittorrent has none).
 - **Done when:** the mount comes back after a reboot, the cap holds (a write past 256 GB fails, tested on a small image in the VM test), and a hardlink from `downloads/` into `movies/` works with the right group.
+
+## Step 1b: own Google OAuth client for backups (proposal, awaiting approval)
+
+**Why:** rclone's shared Google app is rate-limited for everyone who uses it; the 2026-12-04 backup already hit its per-minute quota. Moving now, while the backup is small, is cheap. **(owner: do it in step 1)**
+
+**Decided:**
+- **Full Drive access (`scope = drive`), not `drive.file`. (owner)** With `drive.file` a client only sees files it created itself, so a new client could not open the existing `indehome-backup` folder. Full access keeps the existing store and its snapshots. Accepted consequence: the token in `secrets.yml` (readable by the laptop) can read and delete everything in the owner's Drive, not just the backup.
+- **Who does what. (owner)** The owner clicks through console.cloud.google.com following the steps below and pastes the **client ID and client secret into the chat**. Claude runs every command.
+- **The token never goes through the chat. (Claude's call)** Claude runs `rclone authorize`; its output goes straight into `secrets.yml` through `scripts/secrets.sh set rclone_token` and is never printed. Reason: unlike the client secret (Google treats it as not confidential for desktop apps), the token grants full Drive access.
+- **Bitwarden keeps the client ID and secret only. (proposal)** The token isn't needed there: with the ID and secret, one new `rclone authorize` makes a new token. This replaces the shared-app token kept in Bitwarden since phase 1, which the owner can delete once step 1b works.
+
+**Owner's console steps** (console.cloud.google.com, signed in with the AI Pro Google account; Google moves menu labels around from time to time; the target state is what matters):
+1. Top bar project picker → **New project**. Name: `indehome-backup`. No organization. **Create**, then select it.
+2. **APIs & Services → Library** → search "Google Drive API" → **Enable**.
+3. **Google Auth Platform** (formerly "OAuth consent screen") → **Get started**:
+   - App name `indehome backup`, support email: your own address.
+   - Audience: **External** (a personal Gmail account can't pick Internal).
+   - Contact email: your own address → agree → **Create**.
+4. **Audience** → **Publish app** → confirm. Status must read **In production**. (In "Testing", tokens expire after 7 days and backups silently stop.) No verification is needed: the app is only for you, and Google only shows an "unverified app" warning when you sign in.
+5. **Data Access** → nothing to add (rclone asks for the Drive scope when you sign in).
+6. **Clients** → **Create client** → Application type **Desktop app**, name `rclone indehome` → **Create**.
+7. Copy the **Client ID** and **Client secret** from the dialog (or download the JSON) and paste both into the chat. Save both in Bitwarden too.
+
+**Claude's steps:**
+1. Put `rclone_client_id` and `rclone_client_secret` into the laptop's `secrets.yml` (`scripts/secrets.sh set`). Nothing changes on the laptop yet: sops-nix renders `rclone.conf` only on a deploy.
+2. Run `rclone authorize "drive" <client_id> <client_secret> --auth-no-open-browser` through `scripts/nix.sh` (host network) and send the owner the sign-in link. The owner signs in with the AI Pro account, clicks **Advanced → Go to indehome backup (unsafe)** on the unverified-app screen, and allows Drive access. The token goes straight into `secrets.yml` as `rclone_token`, without being printed.
+3. Change `scope = drive.file` to `scope = drive` in `modules/backup.nix`; update the phase 1 design and plan notes that say "rclone's own Google app for now".
+4. Push only after the owner's go-ahead (a push is a deploy): `scripts/check-public.sh`, then push; comin applies it.
+5. Start a backup run (`sudo systemctl start restic-backups-drive.service`; the owner types the sudo password if asked).
+
+**Done when:** the backup run finishes with no "Quota exceeded" lines in its log; `restic snapshots` lists the earlier snapshots plus the new one in the same `indehome-backup` store; restoring one file gives an identical copy; `rclone.conf` on the laptop shows the owner's client ID.
+
+**If it fails:** the old shared-app token is gone from `secrets.yml` once step 2 runs, so a rollback means running `rclone authorize "drive"` again without an ID and secret. The backup data on Drive isn't touched either way.
+
