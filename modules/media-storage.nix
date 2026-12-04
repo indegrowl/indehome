@@ -22,6 +22,9 @@ let
         description = "Create the ${name} image if it does not exist";
         unitConfig.DefaultDependencies = false;
         after = [ "systemd-remount-fs.service" ];
+        # The mount Requires= this unit: restarting it on a deploy would unmount the image under
+        # running apps. It only matters at boot, so a changed script waits for the next boot.
+        restartIfChanged = false;
         path = [ pkgs.coreutils pkgs.e2fsprogs ];
         serviceConfig = {
           Type = "oneshot";

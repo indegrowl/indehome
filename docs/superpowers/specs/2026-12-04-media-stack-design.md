@@ -1,6 +1,6 @@
 # indehome media stack: roadmap
 
-Date: 2026-12-04 · Status: roadmap agreed; steps 1a and 1b built 2026-12-04; step 1c (music image) approved, not built
+Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md), started before phase 2 (external storage): media starts on the internal SSD inside a capped image (step 1) and moves to the enclosure later.
 
@@ -131,7 +131,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 
 **If it fails:** the old shared-app token is gone from `secrets.yml` once step 2 runs, so a rollback means running `rclone authorize "drive"` again without an ID and secret. The backup data on Drive isn't touched either way.
 
-## Step 1c: music image (approved 2026-12-04, not built)
+## Step 1c: music image (built 2026-12-04)
 
 - **`/srv/music.img`, 100 GB, mounted at `/srv/music`. (owner: separate image, 100 GB; path: Claude's call)** Same construction as step 1a: sparse ext4 file, created once and never reformatted, a mount that cannot block the boot. Its own top-level path, not nested in `/srv/media`, so either image can fail without taking the other down.
 - **Layout (Claude's call):** `/srv/music/library` (what Jellyfin plays and what is uploaded to Drive) and `/srv/music/downloads` (music downloads land here so Lidarr can hardlink inside the same filesystem). Group `media`, setgid, `2775`, as in 1a.

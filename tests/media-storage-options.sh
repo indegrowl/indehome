@@ -7,5 +7,7 @@ chk indehome.media.imageSize '"256G"'
 chk users.groups.media.gid 2000
 nix eval --raw "$c.systemd.units.\"srv-music.mount\".text" 2>/dev/null | grep -qx 'What=/srv/music.img' && echo "ok   /srv/music mounts /srv/music.img" || { echo "FAIL /srv/music mounts /srv/music.img"; r=1; }
 chk indehome.music.imageSize '"100G"'
+chk systemd.services.media-image.restartIfChanged false
+chk systemd.services.music-image.restartIfChanged false
 chk services.restic.backups.drive.paths '["/home","/var/lib"]'
 exit $r
