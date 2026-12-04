@@ -115,6 +115,10 @@ in
     # Synapse's settings and database: modules/matrix-synapse-common.nix (shared with the build VM).
     services.matrix-synapse.extraConfigFiles = [ cfg.synapseRuntimeConfig ];
     systemd.services.matrix-synapse.serviceConfig.MemoryMax = "512M";
+    # Never start Synapse while matrix-move restores its database (or after a restore failed):
+    # not at boot, not from a switch or a secret's restartUnits. matrix-move removes the marker
+    # once the move is complete; until then only 'matrix-move rollback' (or apply) brings it back.
+    systemd.services.matrix-synapse.unitConfig.ConditionPathExists = "!/var/lib/matrix-move/restoring";
     environment.systemPackages = [ masAdmin matrixMove ];
 
     services.matrix-authentication-service = {

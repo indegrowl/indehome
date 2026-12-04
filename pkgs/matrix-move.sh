@@ -32,14 +32,24 @@ as_postgres() { runuser -u postgres -- "$@"; }
 
 # restore FILE: replace Synapse's database with the dump FILE. Returns non-zero on any error
 # (callers use it in `||`, where set -e is off, so every step checks for itself).
+# It first creates $DIR/restoring, which keeps Synapse from starting at all (the unit's
+# ConditionPathExists in modules/matrix.nix: no boot, switch or restart starts it on a half-restored
+# database). The caller removes the marker once the move is complete; a failure leaves it.
+# pg_restore's messages go to $DIR/restore.err (0600), never to the terminal: a data error quotes
+# the row (`CONTEXT: COPY ..., line N: <row>`), which can be message text.
 restore() {
-  local f=$1 size
+  local f=$1 size rc=0
   size=$(stat -c %s "$f") || return 1
-  log "replacing database $DB"
+  : > "$DIR/restoring" || return 1
+  log "replacing database $DB (Synapse can't start until this move completes)"
   as_postgres dropdb --if-exists "$DB" || return 1
   as_postgres createdb -O "$DB" "$DB" || return 1
   log "restoring $(basename "$f") ($size bytes)"
-  pv -f -s "$size" "$f" | as_postgres pg_restore --exit-on-error -d "$DB" || return 1
+  pv -f -s "$size" "$f" | as_postgres pg_restore --exit-on-error -d "$DB" 2> "$DIR/restore.err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    log "pg_restore failed (exit $rc); its messages are in $DIR/restore.err (they may quote data)"
+    return 1
+  fi
 }
 
 snapshot() {
@@ -77,6 +87,7 @@ apply() {
   rsync -a --ignore-existing --info=progress2 "$build/media_store/" "$MEDIA/" >&2 \
     || die "media copy failed; Synapse stays stopped. Re-run apply, or run 'matrix-move rollback'"
   chown -R matrix-synapse:matrix-synapse "$MEDIA"
+  rm -f "$DIR/restoring"
   log "starting Synapse"
   systemctl start matrix-synapse
   log "moved"
@@ -87,7 +98,7 @@ rollback() {
   log "stopping Synapse"
   systemctl stop matrix-synapse
   restore "$DIR/snapshot.dump" || die "rollback restore failed; Synapse stays stopped"
-  rm -f "$DIR/applied"
+  rm -f "$DIR/applied" "$DIR/restoring"
   log "starting Synapse"
   systemctl start matrix-synapse
   log "rolled back to the snapshot (media added by apply stays, unreferenced)"

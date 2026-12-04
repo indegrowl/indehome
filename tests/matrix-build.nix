@@ -275,6 +275,7 @@ pkgs.testers.runNixOSTest {
         out = laptop.fail("matrix-move snapshot 2>&1")
         assert "a build is applied; run 'matrix-move rollback' first" in out, out
         laptop.succeed("test -e /var/lib/matrix-move/applied")
+        laptop.succeed("test ! -e /var/lib/matrix-move/restoring")  # the move completed
         laptop.succeed("test -z \"$(find /var/lib/matrix-synapse/media_store ! -user matrix-synapse)\"")
         laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort | comm -23 /tmp/media-before - | wc -l | grep -qx 0")  # nothing deleted
         laptop_up()
@@ -309,7 +310,7 @@ pkgs.testers.runNixOSTest {
     with subtest("rollback_restores_snapshot"):
         laptop.succeed("matrix-move rollback 2>/tmp/move.log")
         print(laptop.succeed("cat /tmp/move.log"))
-        laptop.succeed("test ! -e /var/lib/matrix-move/applied")
+        laptop.succeed("test ! -e /var/lib/matrix-move/applied -a ! -e /var/lib/matrix-move/restoring")
         laptop_up()
         tok_i = token("indegrowl")
         rooms = joined(tok_i)
@@ -318,5 +319,15 @@ pkgs.testers.runNixOSTest {
         assert "before the snapshot" in [e["content"].get("body") for e in events(tok_i, snap_room)]
         # The build's media stays on disk (unreferenced), never deleted.
         assert laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort") == media_after_move, "media changed"
+
+    with subtest("half_restored_db_never_starts_synapse"):
+        # As a failed restore leaves it: the marker is there, so nothing starts Synapse (here an
+        # explicit start, as a reboot, a switch or a secret's restartUnits would).
+        laptop.succeed("systemctl stop matrix-synapse.service && touch /var/lib/matrix-move/restoring")
+        laptop.succeed("systemctl start matrix-synapse.service")  # skipped: its condition fails
+        laptop.fail("systemctl is-active matrix-synapse.service")
+        laptop.succeed("test \"$(systemctl show -p ConditionResult --value matrix-synapse.service)\" = no")
+        laptop.succeed("rm /var/lib/matrix-move/restoring && systemctl start matrix-synapse.service")
+        laptop_up()
   '';
 }

@@ -18,11 +18,14 @@ stub runuser 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
 stub pg_dump 'echo DATABASE-CONTENT-SECRET'
 stub psql 'case "$*" in *pg_table_size*) echo 4242 ;; *) echo 9999 ;; esac'
 stub pv 'f=""; for a; do f=$a; done; if [ -f "$f" ]; then cat "$f"; else cat; fi'
-stub pg_restore 'case " $* " in *" --list "*) exit 0 ;; esac; echo "pg_restore-stdin $(cat)" >> "$LOG"; [ "${FAIL_RESTORE:-0}" = 1 ] && exit 1; exit 0'
-stub dropdb
+stub pg_restore 'case " $* " in *" --list "*) exit 0 ;; esac; echo "pg_restore-stdin $(cat)" >> "$LOG"
+[ "${FAIL_RESTORE:-0}" = 1 ] && { echo "CONTEXT:  COPY event_json, line 7: CANARY-MESSAGE-TEXT" >&2; exit 1; }; exit 0'
+# These note whether the restoring marker (Synapse's start guard) is there when they run.
+seen='[ -e "$MATRIX_MOVE_DIR/restoring" ] && echo "restoring-seen-by $(basename "$0")" >> "$LOG"; true'
+stub dropdb "$seen"
 stub createdb
-stub rsync 'echo RSYNC-PROGRESS'
-stub chown
+stub rsync "$seen; echo RSYNC-PROGRESS"
+stub chown "$seen"
 stub id 'echo 0'
 export PATH="$W/bin:$PATH"
 
@@ -64,6 +67,11 @@ bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
 out=$(FAIL_RESTORE=1 bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
 check move_stops_on_restore_error '[ $rc -ne 0 ] && grep -qF "run '"'"'matrix-move rollback'"'"'" <<<"$out" \
   && ! grep -q "systemctl start" $LOG && ! grep -q "^rsync" $LOG'
+check failed_restore_keeps_synapse_guard '[ -e "$T/move/restoring" ] && grep -qx "restoring-seen-by dropdb" $LOG'
+check restore_errors_stay_private '! grep -q CANARY <<<"$out" && grep -qF "$T/move/restore.err" <<<"$out" \
+  && grep -q CANARY "$T/move/restore.err" && [ "$(stat -c %a "$T/move/restore.err")" = 600 ]'
+FAIL_RESTORE=1 bash "$SCRIPT" rollback >/dev/null 2>&1
+check failed_rollback_keeps_synapse_guard '[ -e "$T/move/restoring" ] && [ "$(grep -c "systemctl start" $LOG)" = 0 ]'
 
 setup apply
 bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
@@ -72,6 +80,8 @@ check apply_restores_build '[ $rc -eq 0 ] && grep -qx "pg_restore-stdin BUILD-DU
   && [ $(at "dropdb") -lt $(at "createdb -O matrix-synapse matrix-synapse") ] \
   && [ $(at "rsync") -gt $(at "pg_restore-stdin") ] && [ $(at "chown -R matrix-synapse:matrix-synapse") -gt $(at "rsync") ] \
   && [ $(at "systemctl start matrix-synapse") -gt $(at "chown -R") ]'
+check apply_guards_synapse_until_media_done 'grep -qx "restoring-seen-by dropdb" $LOG && grep -qx "restoring-seen-by rsync" $LOG \
+  && grep -qx "restoring-seen-by chown" $LOG && [ ! -e "$T/move/restoring" ]'
 check progress_goes_to_stderr '! grep -q RSYNC-PROGRESS <<<"$(bash "$SCRIPT" apply "$T/build" 2>/dev/null)"'
 rs=$(grep '^rsync' $LOG)
 check apply_never_deletes_media 'grep -q -- "--ignore-existing" <<<"$rs" && ! grep -q -- "--delete" <<<"$rs" \
@@ -101,6 +111,7 @@ check rollback_restores_snapshot '[ $rc -eq 0 ] && [ $(at "systemctl stop matrix
   && grep -qx "pg_restore-stdin DATABASE-CONTENT-SECRET" $LOG \
   && [ $(at "systemctl start matrix-synapse") -gt $(at "pg_restore-stdin") ] && ! grep -q "^rsync" $LOG'
 check rollback_never_prints_database '! grep -q DATABASE-CONTENT <<<"$out"'
+check rollback_clears_synapse_guard 'grep -qx "restoring-seen-by dropdb" $LOG && [ ! -e "$T/move/restoring" ]'
 
 # Progress with an ETA on every long step: pv -s <bytes> after an uncompressed pg_dump (-Z0, sized
 # by the sum of the tables' sizes, so the bar ends near 100%) and in
