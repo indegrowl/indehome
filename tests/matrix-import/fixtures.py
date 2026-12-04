@@ -106,3 +106,140 @@ def make_telegram_export(d: Path) -> dict:
     (d / "result.json").write_text(json.dumps(
         {"name": "SECRET-Chat", "type": "personal_chat", "id": 1, "messages": msgs}))
     return dict(TG_PEOPLE)
+
+
+# --- WhatsApp msgstore.db (schema only, real column lists) ---
+
+_WA_SCHEMA = """
+CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER,
+  key_id TEXT, sender_jid_row_id INTEGER, status INTEGER, timestamp INTEGER,
+  received_timestamp INTEGER, message_type INTEGER, text_data TEXT, starred INTEGER,
+  sort_id INTEGER, view_mode INTEGER);
+CREATE TABLE message_media (message_row_id INTEGER, chat_row_id INTEGER, file_path TEXT,
+  file_size INTEGER, width INTEGER, height INTEGER, mime_type TEXT, file_length INTEGER,
+  media_name TEXT, media_duration INTEGER, media_caption TEXT, is_animated_sticker INTEGER);
+CREATE TABLE message_quoted (message_row_id INTEGER, chat_row_id INTEGER,
+  parent_message_chat_row_id INTEGER, from_me INTEGER, key_id TEXT, timestamp INTEGER,
+  message_type INTEGER, text_data TEXT);
+CREATE TABLE message_add_on (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER,
+  key_id TEXT, parent_message_row_id INTEGER, timestamp INTEGER, message_add_on_type INTEGER);
+CREATE TABLE message_add_on_reaction (message_add_on_row_id INTEGER, reaction TEXT,
+  sender_timestamp INTEGER);
+CREATE TABLE message_edit_info (message_row_id INTEGER, original_key_id TEXT,
+  edited_timestamp INTEGER, sender_timestamp INTEGER);
+CREATE TABLE message_forwarded (message_row_id INTEGER, forward_score INTEGER);
+CREATE TABLE message_location (message_row_id INTEGER, chat_row_id INTEGER, latitude REAL,
+  longitude REAL, place_name TEXT, place_address TEXT, url TEXT);
+CREATE TABLE message_vcard (_id INTEGER PRIMARY KEY, message_row_id INTEGER, vcard TEXT);
+CREATE TABLE message_poll (message_row_id INTEGER);
+CREATE TABLE message_poll_option (_id INTEGER PRIMARY KEY, message_row_id INTEGER,
+  option_name TEXT, vote_total INTEGER);
+CREATE TABLE message_call_log (message_row_id INTEGER, call_log_row_id INTEGER);
+CREATE TABLE call_log (_id INTEGER PRIMARY KEY, jid_row_id INTEGER, from_me INTEGER,
+  call_id TEXT, timestamp INTEGER, video_call INTEGER, duration INTEGER, call_result INTEGER);
+CREATE TABLE message_revoked (message_row_id INTEGER, revoked_key_id TEXT);
+"""
+
+WA_JIDS = ["SECRET-1@s.whatsapp.net", "SECRET-2@s.whatsapp.net"]
+
+
+def make_msgstore(path: Path, media_root: Path) -> list[str]:
+    import sqlite3
+    path, media_root = Path(path), Path(media_root)
+    for rel, data in {
+        "Media/WhatsApp Images/SECRET-a.jpg": b"jpg",
+        "Media/WhatsApp Voice Notes/SECRET-v.opus": b"opus",
+        "Media/WhatsApp Audio/SECRET-s.mp3": b"mp3mp3",
+        "Media/WhatsApp Documents/SECRET-d.pdf": b"pdfpdf",
+    }.items():
+        p = media_root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    db = sqlite3.connect(path)
+    db.executescript(_WA_SCHEMA)
+    for i, j in enumerate(WA_JIDS, 1):
+        db.execute("INSERT INTO jid VALUES (?,?,?,?)", (i, j.split("@")[0], "s.whatsapp.net", j))
+        db.execute("INSERT INTO chat VALUES (?,?)", (i, i))
+
+    def msg(i, chat, me, key, ts, typ, text=None):
+        db.execute("INSERT INTO message (_id, chat_row_id, from_me, key_id, timestamp,"
+                   " message_type, text_data, sort_id) VALUES (?,?,?,?,?,?,?,?)",
+                   (i, chat, me, key, ts, typ, text, i * 10))
+
+    def media(i, chat, path_, mime=None, size=None, w=None, h=None, dur=None,
+              name=None, cap=None):
+        db.execute("INSERT INTO message_media (message_row_id, chat_row_id, file_path,"
+                   " file_size, width, height, mime_type, media_name, media_duration,"
+                   " media_caption) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (i, chat, path_, size, w, h, mime, name, dur, cap))
+
+    # chat 1
+    msg(1, 1, 1, "K1", 5000, 0, "SECRET-hello `code`")
+    msg(2, 1, 0, "K2", 6000, 0, "SECRET-reply")
+    db.execute("INSERT INTO message_quoted (message_row_id, chat_row_id,"
+               " parent_message_chat_row_id, key_id) VALUES (2,1,1,'K1')")
+    db.execute("INSERT INTO message_add_on VALUES (1,1,1,'A1',2,7000,56)")
+    db.execute("INSERT INTO message_add_on_reaction VALUES (1,'👍',7000)")
+    db.execute("INSERT INTO message_add_on VALUES (2,1,0,'A2',2,7100,56)")
+    db.execute("INSERT INTO message_add_on_reaction VALUES (2,'',7100)")
+    db.execute("INSERT INTO message_add_on VALUES (3,1,0,'A3',2,7200,74)")
+    db.execute("INSERT INTO message_edit_info VALUES (2,'K2',8000,7900)")
+    db.execute("INSERT INTO message_forwarded VALUES (2,1)")
+    msg(5, 1, 0, "K5", 5100, 1)
+    media(5, 1, "Media/WhatsApp Images/SECRET-gone.jpg", "image/jpeg", cap="SECRET-gone-cap")
+    msg(6, 1, 0, "K6", 5200, 42)
+    media(6, 1, None, "image/jpeg", cap="SECRET-once")
+    msg(7, 1, 1, "K7", 5300, 43)
+    media(7, 1, None, "video/mp4")
+    msg(8, 1, 0, "K8", 5400, 2)
+    media(8, 1, "Media/WhatsApp Voice Notes/SECRET-v.opus", "audio/ogg; codecs=opus",
+          size=4, dur=5)
+    msg(9, 1, 1, "K9", 5500, 2)
+    media(9, 1, "Media/WhatsApp Audio/SECRET-s.mp3", "audio/mpeg", dur=9, name="SECRET-s.mp3")
+    msg(10, 1, 0, "K10", 5600, 90)
+    db.execute("INSERT INTO call_log VALUES (1,1,0,'C1',5600,1,30,5)")
+    db.execute("INSERT INTO message_call_log VALUES (10,1)")
+    msg(11, 1, 1, "K11", 5700, 90)
+    db.execute("INSERT INTO call_log VALUES (2,1,1,'C2',5700,0,0,2)")
+    db.execute("INSERT INTO message_call_log VALUES (11,2)")
+    msg(12, 1, 0, "K12", 5800, 5)
+    db.execute("INSERT INTO message_location (message_row_id, chat_row_id, latitude,"
+               " longitude, place_name) VALUES (12,1,12.5,77.25,'SECRET-place')")
+    msg(13, 1, 0, "K13", 5900, 4, "SECRET-Name")
+    db.execute("INSERT INTO message_vcard VALUES (1,13,'BEGIN:VCARD\nFN:SECRET-First Last\n"
+               "TEL;type=CELL:+000 SECRET\nEND:VCARD')")
+    msg(14, 1, 0, "K14", 6100, 15)
+    msg(15, 1, 0, "K15", 6200, 7, "SECRET-system")
+    msg(16, 1, 0, "K16", 6300, 99, "SECRET-unknown-text")
+    msg(17, 1, 0, "K17", 6400, 99)
+    msg(18, 1, 0, "K18", 6500, 82)
+    media(18, 1, None, "audio/ogg; codecs=opus")
+    msg(19, 1, 1, "K19", 6600, 20)
+    media(19, 1, "Media/WhatsApp Images/SECRET-a.jpg", "image/webp", w=512, h=512)
+    msg(20, 1, 0, "K20", 6700, 3)
+    media(20, 1, None, "video/mp4", cap="SECRET-vid-cap")
+    msg(21, 1, 0, "K21", 6800, 9)
+    media(21, 1, "Media/WhatsApp Documents/SECRET-d.pdf", "application/pdf", size=6,
+          name="SECRET-d.pdf", cap="SECRET-doc-cap")
+    msg(22, 1, 0, "K22", 6900, 13)
+    media(22, 1, None, "video/mp4")
+    msg(23, 1, 0, "K23", 7000, 0, None)
+    msg(24, 1, 1, "K24", 7050, 66, "SECRET-Q?")
+    db.execute("INSERT INTO message_poll VALUES (24)")
+    db.execute("INSERT INTO message_poll_option VALUES (1,24,'SECRET-A1',1)")
+    db.execute("INSERT INTO message_poll_option VALUES (2,24,'SECRET-A2',0)")
+    # chat 2
+    msg(3, 2, 0, "K3", 5050, 1)
+    media(3, 2, "Media/WhatsApp Images/SECRET-a.jpg", "image/jpeg", w=10, h=20, cap="SECRET-cap")
+    msg(4, 2, 1, "K4", 5060, 1)
+    media(4, 2, None, "image/jpeg", cap="SECRET-null-cap")
+    msg(25, 2, 1, "K25", 5070, 0, "SECRET-in-chat-2")
+    db.execute("INSERT INTO message_quoted (message_row_id, chat_row_id,"
+               " parent_message_chat_row_id, key_id) VALUES (25,2,2,'K3')")
+    # out of order against sort_id: later _id, earlier time
+    msg(26, 2, 0, "K26", 4000, 0, "SECRET-early")
+    db.commit()
+    db.close()
+    return list(WA_JIDS)
