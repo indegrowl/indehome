@@ -37,7 +37,11 @@ in
         mkdir -p /srv
         truncate -s ${config.indehome.media.imageSize} ${image}.new
         mkfs.ext4 -q -F -m 0 -L media ${image}.new
+        # On disk before the rename, and the rename on disk before the mount: a power cut must
+        # never leave a /srv/media.img that exists but holds no filesystem.
+        sync ${image}.new
         mv ${image}.new ${image}
+        sync /srv
       '';
     };
 
