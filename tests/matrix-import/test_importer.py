@@ -419,7 +419,7 @@ class ImportTests(Base):
                          ["telegram:1"])
         self.assertEqual(len(self.fake.of("POST", "/upload")), 1)
 
-    def progress_run(self, recorded, times):
+    def progress_run(self, recorded, times, stop_after=None):
         room = "!p:x"
         self.state.add_room(room)
         msgs = [Message(source="telegram", source_id=f"telegram:{i}", seq=i, sender="owner",
@@ -430,8 +430,8 @@ class ImportTests(Base):
         clock = iter(times)
         lines = []
         last = run(StubClient(), self.state, room, msgs, total=1_000_000, progress=lines.append,
-                   clock=lambda: next(clock))
-        self.assertEqual(last, "$e2499")
+                   clock=lambda: next(clock), stop_after=stop_after)
+        self.assertEqual(last, None if stop_after else "$e2499")
         return lines
 
     def test_progress_eta_with_fake_clock(self):
@@ -447,6 +447,14 @@ class ImportTests(Base):
             "1000/1000000 1971-02 --/s ETA --",
             "2000/1000000 1971-02 10.0/s ETA 27h44m",
             "2500/1000000 1971-02 10.0/s ETA 27h43m",
+        ])
+
+
+    def test_progress_when_stopped(self):
+        # a run that stops (--stop-after) still ends with a line and an ETA
+        self.assertEqual(self.progress_run(0, [0.0, 100.0, 160.0], stop_after=1200), [
+            "1000/1000000 1971-02 10.0/s ETA 27h45m",
+            "1200/1000000 1971-02 3.3/s ETA 83h14m",
         ])
 
 

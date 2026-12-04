@@ -139,16 +139,17 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
 
     Returns the room's last imported event, or None when stop_after messages were posted
     or there were no messages. stop_after counts messages that needed a send this run.
+    Progress: a line every PROGRESS_EVERY messages and one at the end, also when it stops.
     """
     last_event = None
     last_recorded = "none"
     posted = n = 0
     rate = _Rate(clock)
     reconciled = False
-    m = None
+    m = done = None
 
     def report():
-        progress(f"{n}/{total} {_month(m.ts)} {rate.line(posted, total - n)}")
+        progress(f"{n}/{total} {_month(done.ts)} {rate.line(posted, total - n)}")
 
     def send(who, etype, content, ts, sid, part):
         def before_retry():
@@ -161,6 +162,8 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
 
     for m in messages:
         if stop_after is not None and posted >= stop_after:
+            if n % PROGRESS_EVERY:
+                report()
             return None
         sid = m.source_id
         parts = ["msg"] + (["edit"] if m.edited_ts is not None else []) \
@@ -200,6 +203,7 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
                                    f"last recorded {last_recorded}") from None
         last_recorded = sid
         last_event = have[parts[-1]]
+        done = m
         n += 1
         if n % PROGRESS_EVERY == 0:
             report()
