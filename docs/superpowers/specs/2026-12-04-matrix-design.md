@@ -1,6 +1,6 @@
 # indehome Matrix: roadmap, phase 1 and phase 2
 
-Date: 2026-12-04 · Status: designed, not built
+Date: 2026-12-04 · Status: phase 1 built and live (2026-12-04); phase 2 not started
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md). Built after media step 2 ([media stack roadmap](2026-12-04-media-stack-design.md)); it takes over the VPS work planned for media step 7.
 
@@ -99,6 +99,7 @@ pa runs on the VPS and stays there **(owner)**; its stages change only `../pa`.
 - Both accounts are created through MAS from the config, passwords in `secrets.yml`. **Create-if-missing only: the config never resets a password**, because Bhavana changes hers at the handover. **(Claude's call)**
 - **Phase 1 uses test rooms only.** Imported history must come before any new message in a room (Matrix orders a room by when events were added, not by their timestamps), so the real room is created empty by the importer in phase 2. Test rooms are deleted before the handover so Bhavana's account starts clean. **(Claude's call)**
 - Rooms are unencrypted; the default for new direct chats is set so they're unencrypted too. **(proposal; the builder checks how Element X behaves)**
+  (Seen 2026-12-04: Element X turned encryption on for a new room, with no choice offered. It doesn't matter for the throwaway test rooms. The real room is created unencrypted by the phase 2 importer, so Bhavana and the owner are invited into it rather than starting a chat in Element X.)
 
 ### Backups
 - The nightly restic backup covers `/var/lib`. Live Postgres files aren't safely copyable, so the backup first dumps each database (Synapse, MAS) and excludes the live Postgres directory. **(proposal, matches the phase 1 note "databases are dumped before the backup runs")**
