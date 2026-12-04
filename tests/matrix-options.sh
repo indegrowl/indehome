@@ -135,10 +135,16 @@ chk $s.settings.enable_registration false
 chk $s.settings.federation_domain_whitelist '[]'
 chk $s.settings.server_name '"unset.invalid"'
 app $s.settings.listeners 'l: (builtins.head l).port' 8008
-chk $s.settings.app_service_config_files '["/work/registration.yaml"]'
-chk $s.settings.media_store_path '"/work/media_store"'
-chk $s.settings.signing_key_path '"/work/signing.key"'
-chk $s.extraConfigFiles '["/work/synapse-runtime.yaml"]'
+# Synapse's files are copied from the shared /work to its runtime directory; its media on the VM's disk.
+chk $s.settings.app_service_config_files '["/run/matrix-synapse/registration.yaml"]'
+chk $s.settings.media_store_path '"/var/lib/matrix-synapse/media_store"'
+chk $s.settings.signing_key_path '"/run/matrix-synapse/signing.key"'
+chk $s.extraConfigFiles '["/run/matrix-synapse/synapse-runtime.yaml"]'
+has systemd.services.matrix-synapse.requires '"matrix-build-db.service"'
+has systemd.services.matrix-synapse.after '"matrix-build-db.service"'
+has systemd.services.matrix-build-db.before '"matrix-synapse.service"'
+chk systemd.services.matrix-build-ssh-key.unitConfig.RequiresMountsFor '"/work"'
+chk virtualisation.graphics false
 chk systemd.services.matrix-synapse.serviceConfig.MemoryMax '"4G"'
 chk $s.package.version "$synV"
 chk services.postgresql.package.version "$pgV"
@@ -147,6 +153,8 @@ has virtualisation.qemu.networkingOptions 'restrict=on'
 has virtualisation.qemu.networkingOptions 'hostfwd=tcp:127.0.0.1:2222-:22'
 chk virtualisation.memorySize 8192
 chk virtualisation.cores 8
-chk virtualisation.diskSize 40960
+chk virtualisation.diskSize 131072
 has environment.systemPackages matrix-import
+has environment.systemPackages matrix-build-wait
+has environment.systemPackages matrix-build-dump
 exit $r

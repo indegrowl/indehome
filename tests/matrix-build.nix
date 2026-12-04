@@ -44,9 +44,6 @@ let
   buildRuntime = pkgs.writeText "build-synapse-runtime.yaml" ''
     server_name: "${server}"
     public_baseurl: "https://${server}/"
-    signing_key_path: "/work/signing.key"
-    app_service_config_files: ["/work/registration.yaml"]
-    media_store_path: "/work/media_store"
   '';
   registration = pkgs.writeText "registration.yaml" ''
     id: matrix-import
@@ -167,11 +164,6 @@ pkgs.testers.runNixOSTest {
         laptop.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
         laptop.wait_until_succeeds("curl -fsS http://127.0.0.1:8091/health", timeout=timedelta(seconds=60))
 
-    # The same query as matrix-move's TABLES_SIZE.
-    TABLES_SIZE = ("SELECT coalesce(sum(pg_table_size(c.oid)), 0)::bigint FROM pg_class c"
-                   " JOIN pg_namespace n ON n.oid = c.relnamespace"
-                   " WHERE c.relkind IN ('r', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema')")
-
     def last_percent(node, log="/tmp/move.log"):
         """Where pv's bar ended in `log` (holding one pv run)."""
         return int(node.succeed(f"tr '\\r' '\\n' < {log} | grep -o '[0-9]*%' | tail -n 1 | tr -d %").strip() or "0")
@@ -206,23 +198,33 @@ pkgs.testers.runNixOSTest {
 
     with subtest("build_from_snapshot"):
         build.wait_for_unit("multi-user.target")
-        # Without its work files the build Synapse refused to start at boot.
+        # Without a snapshot the first boot's restore failed, and Synapse never started.
+        build.fail("systemctl is-active matrix-build-db.service")
         build.fail("systemctl is-active matrix-synapse.service")
-        build.wait_for_unit("postgresql.service")
-        build.wait_until_succeeds("runuser -u postgres -- psql -lqt | cut -d'|' -f1 | grep -qw matrix-synapse")
+        build.succeed("journalctl -u matrix-build-db.service | grep -q 'no snapshot.dump in /work'")
+        # The work folder as scripts/matrix-build.sh prepare and the owner fill it: root's files
+        # (the desktop user's, on the share), which Synapse never owns.
         build.succeed(
-            "runuser -u postgres -- dropdb matrix-synapse",
-            "runuser -u postgres -- createdb -O matrix-synapse matrix-synapse",
-            "runuser -u postgres -- pg_restore --exit-on-error -d matrix-synapse < /tmp/shared/snap/snapshot.dump",
-            "install -m 0600 -o matrix-synapse -g matrix-synapse /tmp/shared/snap/signing.key /work/signing.key",
-            "install -m 0400 -o matrix-synapse -g matrix-synapse ${buildRuntime} /work/synapse-runtime.yaml",
-            "install -m 0400 -o matrix-synapse -g matrix-synapse ${registration} /work/registration.yaml",
+            "install -m 0600 /tmp/shared/snap/snapshot.dump /tmp/shared/snap/signing.key /work/",
+            "install -m 0600 ${buildRuntime} /work/synapse-runtime.yaml",
+            "install -m 0600 ${registration} /work/registration.yaml",
+            "mkdir -p /work/media_store_seed/local_content/se/ed && echo seed > /work/media_store_seed/local_content/se/ed/file",
         )
+        build.succeed("systemctl start matrix-build-db.service")
+        build.succeed("journalctl -u matrix-build-db.service | grep -q 'snapshot restored'")
+        build.succeed("test -e /var/lib/postgresql/matrix-build-restored")
+        build.succeed("test \"$(stat -c %U /var/lib/matrix-synapse/media_store/local_content/se/ed/file)\" = matrix-synapse")
         build.succeed("systemctl reset-failed matrix-synapse.service; systemctl start matrix-synapse.service")
         build.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
+        # The restore runs once: a restart (here with Synapse, which requires it) keeps the database.
+        build.succeed("systemctl restart matrix-build-db.service matrix-synapse.service")
+        build.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
+        n = build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump'").strip()
+        assert n == "1", f"restored {n} times"
+        build.succeed("test -z \"$(find /work ! -user root)\"")  # Synapse never owns a file in /work
         # The laptop's Synapse, signing with the laptop's key, with no MAS.
         assert synapse_store_path(build) == synapse_store_path(laptop) != "", "different Synapse builds"
-        build.succeed("cmp /work/signing.key /tmp/shared/snap/signing.key")
+        build.succeed("cmp /run/matrix-synapse/signing.key /tmp/shared/snap/signing.key")
         build.succeed("journalctl -u matrix-synapse.service | grep -q 'Server hostname: ${server}'")
         build.fail("ss -ltn | grep -q ':8090 '")
 
@@ -254,17 +256,19 @@ pkgs.testers.runNixOSTest {
             code, _ = req(build, "GET", rule, token=AS)
             assert code == 404, f"the mute rule is still there: {code}"
 
-        # The build's dump and media store, back to the laptop (scripts/matrix-build.sh dump).
-        build.succeed("systemctl stop matrix-synapse.service")
+        # The build's dump and media store (scripts/matrix-build.sh dump), back to the laptop.
+        build.succeed("matrix-build-dump 2>/tmp/dump.log")
+        print(build.succeed("cat /tmp/dump.log"))
+        build.fail("systemctl is-active matrix-synapse.service")
+        build.succeed("grep -q '%' /tmp/dump.log && grep -q 'to-chk=' /tmp/dump.log")  # pv and rsync progress
+        build.succeed("test -z \"$(find /work ! -user root)\"")
         build.succeed(
             "mkdir -p /tmp/shared/build",
-            # As matrix-move does it: uncompressed, pv sized by the tables' data, so the ETA holds.
-            f"size=$(runuser -u postgres -- psql -tA -d matrix-synapse -c {shlex.quote(TABLES_SIZE)})"
-            " && runuser -u postgres -- pg_dump -Fc -Z0 matrix-synapse | pv -f -s $size > /tmp/shared/build/build.dump 2>/tmp/dump.log",
+            "cp /work/build.dump /tmp/shared/build/",
             "cp -r /work/media_store /tmp/shared/build/",  # (-r: the shared dir cannot take ownership)
         )
-        build.succeed("find /tmp/shared/build/media_store -type f | grep -q .")
-        print(f"build dump progress ended at {last_percent(build, '/tmp/dump.log')}%")
+        build.succeed("test -s /tmp/shared/build/media_store/local_content/se/ed/file")  # the seed
+        build.succeed("test \"$(find /tmp/shared/build/media_store -type f | wc -l)\" -ge 2")  # and the upload
 
     with subtest("moved_db_works_with_mas"):
         laptop.succeed("find /var/lib/matrix-synapse/media_store -type f 2>/dev/null | sort > /tmp/media-before")

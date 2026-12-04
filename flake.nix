@@ -58,6 +58,12 @@
             bash ${./tests/matrix-move.sh} ${./pkgs/matrix-move.sh}
             touch $out
           '';
+        matrix-build-script = pkgs.runCommand "matrix-build-script-tests"
+          { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.gnugrep pkgs.openssl pkgs.openssh pkgs.shellcheck ]; } ''
+            shellcheck ${./scripts/matrix-build.sh}
+            bash ${./tests/matrix-build-script.sh} ${./scripts/matrix-build.sh}
+            touch $out
+          '';
         matrix-import-unit = pkgs.runCommand "matrix-import-unit-tests"
           { nativeBuildInputs = [ pkgs.python3 ]; } ''
             mkdir pkgs tests
