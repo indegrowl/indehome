@@ -118,6 +118,9 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     import json
+    from datetime import timedelta
+
+    conf = "/var/lib/qBittorrent/qBittorrent/config/qBittorrent.conf"
 
     start_all()
     vpn.wait_for_unit("nginx.service")
@@ -140,7 +143,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("web port: LAN yes, other subnets no"):
         laptop.wait_for_unit("qbittorrent.service")
-        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=timedelta(seconds=60))
         laptop.succeed("systemctl reload nftables.service")  # a firewall reload keeps the port mapping
         lan.succeed("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null")
         laptop.succeed("nft list chain inet surf-ingress forward | grep -qE 'ip saddr .*192\\.168\\.1\\.0/24.* accept'")
@@ -159,25 +162,30 @@ pkgs.testers.runNixOSTest {
         laptop.fail("ip netns exec surf curl -sf --max-time 5 http://10.14.0.1")
         laptop.fail("ip netns exec surf curl -sf --max-time 5 http://192.168.1.20")
         laptop.succeed("nft delete table inet killtest")
-        laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=60)
+        laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=timedelta(seconds=60))
 
     with subtest("endpoint not resolvable at start: retries, then comes up"):
         laptop.succeed("systemctl stop surf.service; mv /etc/hosts /etc/hosts.bak; grep -v ' vpn$' /etc/hosts.bak > /etc/hosts")
         laptop.fail("getent ahostsv4 vpn")
         laptop.succeed("systemctl start --no-block surf.service")
-        laptop.sleep(5)
+        laptop.sleep(duration=timedelta(seconds=5))
         laptop.fail("systemctl is-active surf.service")
+        # The 30 s retry delay holds: nothing (e.g. a qBittorrent job) restarts surf at once.
+        laptop.sleep(duration=timedelta(seconds=10))
+        laptop.fail("systemctl is-active surf.service")
+        laptop.succeed("test \"$(systemctl show -p NRestarts --value surf.service)\" -le 1")
+        laptop.fail("journalctl -b -u surf.service | grep -q 'immediately on client request'")
         laptop.succeed("rm /etc/hosts; mv /etc/hosts.bak /etc/hosts")
-        laptop.wait_for_unit("surf.service", timeout=90)
-        laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=60)
+        laptop.wait_for_unit("surf.service", timeout=timedelta(seconds=90))
+        laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=timedelta(seconds=60))
         # qBittorrent was stopped with surf (BindsTo); it must come back on its own.
-        laptop.wait_for_unit("qbittorrent.service", timeout=90)
-        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
+        laptop.wait_for_unit("qbittorrent.service", timeout=timedelta(seconds=90))
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=timedelta(seconds=60))
 
     with subtest("qBittorrent runs in the namespace and its web UI is LAN-only"):
         laptop.wait_for_unit("qbittorrent.service")
         laptop.succeed("ip netns pids surf | grep -qx $(systemctl show -p MainPID --value qbittorrent.service)")
-        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=timedelta(seconds=60))
         outside.fail("curl -sf --max-time 5 http://192.168.2.5:8080/")
 
     # qBittorrent 5.3 answers a good login with 204 and a session cookie (QBT_SID_<port>), no "Ok." body;
@@ -223,13 +231,17 @@ pkgs.testers.runNixOSTest {
     with subtest("a setting changed in the web page is undone by a restart"):
         lan.succeed("curl -sf -b /tmp/jar --data-urlencode 'json={\"max_seeding_time\":5}' http://192.168.1.5:8080/api/v2/app/setPreferences")
         assert prefs()["max_seeding_time"] == 5
+        # qBittorrent saves it itself (5 s timer, its UMask 0002): still unreadable for other users.
+        laptop.wait_until_succeeds(f"grep -qxF 'Session\\GlobalMaxSeedingMinutes=5' {conf}", timeout=timedelta(seconds=30))
+        print(laptop.succeed(f"stat -c '%a %U:%G %n' /var/lib/qBittorrent/qBittorrent /var/lib/qBittorrent/qBittorrent/config {conf}"))
+        laptop.succeed("test \"$(stat -c %a /var/lib/qBittorrent/qBittorrent/config)\" = 700")
+        laptop.fail(f"su -s /bin/sh nobody -c 'cat {conf}'")
         laptop.succeed("systemctl restart qbittorrent.service")
-        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=timedelta(seconds=60))
         login()
         assert prefs()["max_seeding_time"] == 10080
 
     with subtest("password hash never in the store or the unit"):
-        conf = "/var/lib/qBittorrent/qBittorrent/config/qBittorrent.conf"
         laptop.succeed(f"test \"$(stat -c '%U %a' {conf})\" = 'qbittorrent 600'")
         laptop.succeed(f"grep -qF \"$(cat /etc/qbt-test/hash)\" {conf}")
         laptop.fail("grep -rqF \"$(cat /etc/qbt-test/hash)\" /etc/systemd/system/qbittorrent.service* $(systemctl show -p FragmentPath --value qbittorrent.service) $(systemctl cat qbittorrent.service | grep -o '/nix/store/[^ \"]*' | sort -u)")
@@ -242,8 +254,11 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("grep ^Groups: /proc/$(systemctl show -p MainPID --value qbittorrent.service)/status | grep -qw 2000")  # gid of media
 
     with subtest("restarting surf brings qBittorrent back"):
+        pid = laptop.succeed("systemctl show -p MainPID --value qbittorrent.service").strip()
         laptop.succeed("systemctl restart surf.service")
-        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=90)
+        laptop.wait_for_unit("qbittorrent.service")
+        assert laptop.succeed("systemctl show -p MainPID --value qbittorrent.service").strip() not in ("0", pid)
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=timedelta(seconds=90))
 
     with subtest("no media image, no qBittorrent"):
         laptop.succeed("systemctl stop srv-media.mount")

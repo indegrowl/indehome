@@ -10,7 +10,10 @@ chk systemd.services.qbittorrent.vpnConfinement.enable true
 chk systemd.services.qbittorrent.vpnConfinement.vpnNamespace '"surf"'
 has systemd.services.qbittorrent.unitConfig.RequiresMountsFor '"/srv/media"'
 has systemd.services.qbittorrent.unitConfig.RequiresMountsFor '"/srv/music"'
-has systemd.services.qbittorrent.wantedBy '"surf.service"'
+hasnt systemd.services.qbittorrent.wantedBy surf.service  # would skip surf's 30 s retry delay
+has systemd.services.surf.serviceConfig.ExecStartPost 'start --no-block qbittorrent.service'
+chk 'systemd.tmpfiles.settings.qbittorrent."/var/lib/qBittorrent/qBittorrent/config/".d.mode' '"700"'
+chk 'systemd.tmpfiles.settings.qbittorrent."/var/lib/qBittorrent/qBittorrent/".d.mode' '"700"'
 has users.users.qbittorrent.extraGroups '"media"'
 chk services.qbittorrent.webuiPort 8080
 chk services.qbittorrent.torrentingPort 51413

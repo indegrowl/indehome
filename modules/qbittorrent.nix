@@ -11,6 +11,8 @@
 #
 # Seeding: 7 days, no ratio limit, then the torrent stops (stays listed, not removed).
 # qBittorrent only starts with both media images mounted, so it never writes to the bare root disk.
+# The profile (config with the hash included) is 0700: qBittorrent rewrites its own config with
+# UMask 0002. The hash is also in the nightly restic backup of /var/lib (encrypted).
 { config, lib, pkgs, ... }:
 let
   cfg = config.indehome.qbittorrent;
@@ -70,7 +72,7 @@ let
     esac
     { cat ${settings}; printf 'Password_PBKDF2="%s"\n' "$hash"; } |
       ${pkgs.util-linux}/bin/setpriv --reuid=${qbt.user} --regid=${qbt.group} --clear-groups \
-        ${pkgs.bash}/bin/sh -c 'set -e; umask 077; mkdir -p "''${1%/*}"; cat > "$1.new"; mv "$1.new" "$1"' sh ${lib.escapeShellArg confPath}
+        ${pkgs.bash}/bin/sh -c 'set -e; umask 077; mkdir -p "''${1%/*}"; chmod 700 "''${1%/*}"; cat > "$1.new"; mv "$1.new" "$1"' sh ${lib.escapeShellArg confPath}
   '';
 in
 {
@@ -81,6 +83,11 @@ in
   };
 
   config = {
+    assertions = [{
+      assertion = lib.hasPrefix "5.3" qbt.package.version;
+      message = "modules/qbittorrent.nix: qBittorrent is ${qbt.package.version}; re-check MigrationVersion (src/app/upgrade.cpp) and the config keys before bumping.";
+    }];
+
     services.qbittorrent = {
       enable = true;
       webuiPort = 8080;
@@ -90,10 +97,22 @@ in
 
     users.users.qbittorrent.extraGroups = [ "media" ];
 
+    # Not world-readable: the config holds the password hash, and qBittorrent's own saves are 0664.
+    systemd.tmpfiles.settings.qbittorrent = {
+      "${qbt.profileDir}/qBittorrent/".d.mode = lib.mkForce "700";
+      "${qbt.profileDir}/qBittorrent/config/".d.mode = lib.mkForce "700";
+    };
+
+    # VPN-Confinement binds qBittorrent to surf.service, so it stops with it. Started again only
+    # once surf is up: a Wants= from surf would queue a qBittorrent job whose BindsTo starts surf at
+    # once, skipping surf's 30 s retry delay. Upholds= is not used either: with a media image that
+    # won't mount it would retry the mount (and its e2fsck) over and over.
+    systemd.services.surf.serviceConfig.ExecStartPost = [
+      "-${config.systemd.package}/bin/systemctl start --no-block qbittorrent.service"
+    ];
+
     systemd.services.qbittorrent = {
       vpnConfinement = { enable = true; vpnNamespace = "surf"; };
-      # VPN-Confinement binds it to surf.service (stops with it); this starts it again with surf.
-      wantedBy = [ "surf.service" ];
       restartTriggers = [ settings ];
       unitConfig.RequiresMountsFor = [ "/srv/media" "/srv/music" ];
       serviceConfig = {
