@@ -256,13 +256,17 @@ class ImportTests(Base):
         # one backoff ladder (1, 2), no inner retries, still exactly one copy
         def dropped():
             self.fake.fail, self.fake.fail_code, self.fake.fail_path = 1, 502, "/messages"
-            self.fake.inject(self.state.room(), BHAVANA, "m.room.message",
+            # (on the fake's server thread: the room from the fake, never from the state's SQLite)
+            room, = self.fake.rooms
+            self.fake.inject(room, BHAVANA, "m.room.message",
                              {"msgtype": "m.text", "body": "SECRET-live"})
         self.fake.drop_send, self.fake.forget_on_drop, self.fake.on_drop = 3, True, dropped
         c, room, msgs, last = self.import_all()
         self.assert_complete(room, msgs)
         self.assertEqual(len(self.fake.ours(room)), self.parts(msgs))
         self.assertEqual(self.sleeps, [1, 2])
+        live = [e for e in self.fake.events(room) if e["content"].get("body") == "SECRET-live"]
+        self.assertEqual(len(live), 1)  # the live event really came in after the lost answer
 
     def test_dropped_response_retried_in_the_same_run(self):
         self.fake.drop_send = 3
@@ -513,7 +517,7 @@ class CheckTests(Base):
         c, room, msgs, last = self.import_all()
         finish(c, self.state, room, last)
         exp = self.expected(msgs)
-        res = check(c, self.state, room, exp)
+        res = check(c, self.state, room, exp, progress=lambda s: None)
         self.assertEqual(res["telegram"], {"source": exp["telegram"], "state": exp["telegram"],
                                            "room": exp["telegram"]})
         self.assertEqual(res["whatsapp"], {"source": exp["whatsapp"], "state": exp["whatsapp"],
@@ -532,7 +536,7 @@ class CheckTests(Base):
         self.assertEqual(lines, [f"checked 50/{total} events 5.0/s ETA 0h01m"])
         dup = dict(self.fake.tagged(room)[3]["content"])
         self.fake.inject(room, OWNER, "m.room.message", dup)
-        res = check(c, self.state, room, exp)
+        res = check(c, self.state, room, exp, progress=lambda s: None)
         self.assertEqual(res["duplicates"], [f"{dup['org.indehome.import']['id']} msg"])
 
 
@@ -542,13 +546,13 @@ class CheckTests(Base):
         c, room, msgs, last = self.import_all()
         finish(c, self.state, room, last)
         exp = self.expected(msgs)
-        res = check(c, self.state, room, exp)
+        res = check(c, self.state, room, exp, progress=lambda s: None)
         n = len(self.fake.ours(room))
         self.assertEqual(res["events"], {"state": n, "room": n})
         self.assertTrue(check_ok(res))
         lost = [e for e in self.fake.ours(room) if e["content"]["org.indehome.import"]["part"] != "msg"][-1]
         self.fake.lose(room, lost["event_id"])
-        res = check(c, self.state, room, exp)
+        res = check(c, self.state, room, exp, progress=lambda s: None)
         self.assertEqual(res["telegram"]["room"], exp["telegram"])
         self.assertEqual(res["whatsapp"]["room"], exp["whatsapp"])
         self.assertEqual(res["events"], {"state": n, "room": n - 1})
