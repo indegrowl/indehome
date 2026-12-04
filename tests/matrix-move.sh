@@ -115,7 +115,8 @@ check rollback_clears_synapse_guard 'grep -qx "restoring-seen-by dropdb" $LOG &&
 
 # Progress with an ETA on every long step: pv -s <bytes> after an uncompressed pg_dump (-Z0, sized
 # by the sum of the tables' sizes, so the bar ends near 100%) and in
-# front of every pg_restore (the dump's size), and rsync with --info=progress2.
+# front of every pg_restore (the dump's size), and rsync with --info=progress2 over the whole
+# file list (--no-inc-recursive, so its percentage and ETA cover everything from the start).
 setup eta
 bash "$SCRIPT" snapshot >/dev/null 2>&1
 bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1
@@ -124,7 +125,7 @@ restores=$(grep -c '^pg_restore-stdin' $LOG)
 pvs=$(grep -cE "^pv .*-s ($(stat -c %s $T/build/build.dump) $T/build/build.dump|$(stat -c %s $T/move/snapshot.dump) $T/move/snapshot.dump)\$" $LOG)
 check shows_eta '[ "$restores" -eq 2 ] && [ "$pvs" -eq 2 ] && grep -qE "^pv .*-s 4242( |\$)" $LOG \
   && grep -q "^psql .*pg_table_size" $LOG && grep -q "^pg_dump -Fc -Z0 matrix-synapse\$" $LOG \
-  && grep "^rsync" $LOG | grep -q -- "--info=progress2"'
+  && grep "^rsync" $LOG | grep -- "--info=progress2" | grep -q -- "--no-inc-recursive"'
 
 setup usage
 bash "$SCRIPT" >/dev/null 2>&1; rc1=$?

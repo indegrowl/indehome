@@ -63,6 +63,33 @@ out=$(MATRIX_SERVER_NAME=other.home.test bash "$SCRIPT" prepare 2>&1); rc=$?
 check prepare_refuses_existing_state '[ $rc -ne 0 ] && grep -q state.sqlite <<<"$out" && [ "$(sums)" = "$before" ] \
   && [ "$(cat "$T/work/state.sqlite")" = started ]'
 
+# prepare never renames the server under existing tokens and files; a lost public key comes back.
+setup rename
+MATRIX_SERVER_NAME=matrix.home.test bash "$SCRIPT" prepare >/dev/null 2>&1
+before=$(cat "$T/work/synapse-runtime.yaml")
+out=$(MATRIX_SERVER_NAME=other.home.test bash "$SCRIPT" prepare 2>&1); rc=$?
+check prepare_refuses_other_server_name '[ $rc -ne 0 ] && grep -q "matrix.home.test" <<<"$out" \
+  && [ "$(cat "$T/work/synapse-runtime.yaml")" = "$before" ]'
+pub=$(cat "$T/work/ssh_key.pub"); rm "$T/work/ssh_key.pub"; key=$(sha256sum < "$T/work/ssh_key")
+out=$(MATRIX_SERVER_NAME=matrix.home.test bash "$SCRIPT" prepare 2>&1); rc=$?
+check prepare_restores_public_key '[ $rc -eq 0 ] && [ "$(sha256sum < "$T/work/ssh_key")" = "$key" ] \
+  && [ "$(cut -d" " -f1-2 "$T/work/ssh_key.pub")" = "$(cut -d" " -f1-2 <<<"$pub")" ] \
+  && [ "$(stat -c %a "$T/work/ssh_key.pub")" = 600 ]'
+
+# An import's progress (state.sqlite) without its disk image: the database it points into is gone,
+# and a new image would restore the snapshot under it. start refuses before building anything.
+setup lostdisk
+MATRIX_SERVER_NAME=matrix.home.test bash "$SCRIPT" prepare >/dev/null 2>&1
+echo key > "$T/work/signing.key"; echo dump > "$T/work/snapshot.dump"; echo started > "$T/work/state.sqlite"; : > "$LOG"
+out=$(bash "$SCRIPT" start 2>&1); rc=$?
+check start_refuses_state_without_disk '[ $rc -ne 0 ] && grep -q "fresh work folder" <<<"$out" && ! grep -q "^podman run" $LOG'
+out=$(MATRIX_BUILD_ALLOW_EMPTY=1 bash "$SCRIPT" start 2>&1); rc=$?
+check allow_empty_refuses_state_without_disk '[ $rc -ne 0 ] && ! grep -q "^podman run" $LOG'
+: > "$T/work/matrix-build.qcow2"
+out=$(bash "$SCRIPT" start 2>&1); rc=$?
+check start_resumes_with_disk '[ $rc -eq 0 ] && grep -q "^podman run -d " $LOG'
+bash "$SCRIPT" stop >/dev/null 2>&1
+
 # start: needs prepare, the signing key and a snapshot (or MATRIX_BUILD_ALLOW_EMPTY=1).
 setup start
 out=$(bash "$SCRIPT" start 2>&1); rc=$?

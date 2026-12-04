@@ -196,7 +196,7 @@ pkgs.testers.runNixOSTest {
         # To the desktop (here: the driver's shared directory).
         laptop.succeed("mkdir -p /tmp/shared/snap && cp /var/lib/matrix-move/snapshot.dump /var/lib/matrix-move/signing.key /tmp/shared/snap/")
 
-    with subtest("build_from_snapshot"):
+    with subtest("failed_restore_keeps_synapse_down"):
         build.wait_for_unit("multi-user.target")
         # Without a snapshot the first boot's restore failed, and Synapse never started.
         build.fail("systemctl is-active matrix-build-db.service")
@@ -205,22 +205,45 @@ pkgs.testers.runNixOSTest {
         # The work folder as scripts/matrix-build.sh prepare and the owner fill it: root's files
         # (the desktop user's, on the share), which Synapse never owns.
         build.succeed(
-            "install -m 0600 /tmp/shared/snap/snapshot.dump /tmp/shared/snap/signing.key /work/",
+            "install -m 0600 /tmp/shared/snap/signing.key /work/",
             "install -m 0600 ${buildRuntime} /work/synapse-runtime.yaml",
             "install -m 0600 ${registration} /work/registration.yaml",
             "mkdir -p /work/media_store_seed/local_content/se/ed && echo seed > /work/media_store_seed/local_content/se/ed/file",
         )
+        # A truncated snapshot: the restore fails, its messages stay in /work, Synapse stays down.
+        build.succeed("head -c $(( $(stat -c %s /tmp/shared/snap/snapshot.dump) / 2 )) /tmp/shared/snap/snapshot.dump > /work/snapshot.dump")
+        build.fail("systemctl start matrix-build-db.service")
+        build.succeed("journalctl -u matrix-build-db.service | grep -q 'pg_restore failed; its messages are in /work/restore.err'")
+        build.succeed("test -s /work/restore.err && test \"$(stat -c %a /work/restore.err)\" = 600")
+        build.succeed("test ! -e /var/lib/postgresql/matrix-build-restored")
+        build.fail("systemctl start matrix-synapse.service")
+        build.fail("systemctl is-active matrix-synapse.service")
+        # An import's progress in the work folder and a disk that never restored: never drop or
+        # restore under it (here with a good snapshot), Synapse stays down.
+        build.succeed("install -m 0600 /tmp/shared/snap/snapshot.dump /work/snapshot.dump && echo started > /work/state.sqlite")
+        build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump' > /tmp/restores")
+        build.fail("systemctl start matrix-build-db.service")
+        build.succeed("journalctl -u matrix-build-db.service | grep -q 'refusing to replace the database'")
+        build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump' | cmp - /tmp/restores")
+        build.fail("systemctl is-active matrix-synapse.service")
+        build.succeed("rm /work/state.sqlite")
+
+    with subtest("build_from_snapshot"):
         build.succeed("systemctl start matrix-build-db.service")
         build.succeed("journalctl -u matrix-build-db.service | grep -q 'snapshot restored'")
         build.succeed("test -e /var/lib/postgresql/matrix-build-restored")
         build.succeed("test \"$(stat -c %U /var/lib/matrix-synapse/media_store/local_content/se/ed/file)\" = matrix-synapse")
         build.succeed("systemctl reset-failed matrix-synapse.service; systemctl start matrix-synapse.service")
         build.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
-        # The restore runs once: a restart (here with Synapse, which requires it) keeps the database.
+        # The restore runs once: a restart (here with Synapse, which requires it, and an import's
+        # state.sqlite in the work folder) keeps the database.
+        build.succeed("echo started > /work/state.sqlite")
+        before = build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump'").strip()
         build.succeed("systemctl restart matrix-build-db.service matrix-synapse.service")
         build.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
         n = build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump'").strip()
-        assert n == "1", f"restored {n} times"
+        assert n == before, f"restored again: {before} -> {n}"
+        build.succeed("systemctl is-active matrix-build-db.service")
         build.succeed("test -z \"$(find /work ! -user root)\"")  # Synapse never owns a file in /work
         # The laptop's Synapse, signing with the laptop's key, with no MAS.
         assert synapse_store_path(build) == synapse_store_path(laptop) != "", "different Synapse builds"
@@ -257,7 +280,11 @@ pkgs.testers.runNixOSTest {
             assert code == 404, f"the mute rule is still there: {code}"
 
         # The build's dump and media store (scripts/matrix-build.sh dump), back to the laptop.
+        # An earlier build's leftover: the dump's media copy is exactly the VM's media store.
+        build.succeed("mkdir -p /work/media_store/old && echo orphan > /work/media_store/old/file")
         build.succeed("matrix-build-dump 2>/tmp/dump.log")
+        build.succeed("test ! -e /work/media_store/old")
+        build.succeed("diff -r /var/lib/matrix-synapse/media_store /work/media_store")
         print(build.succeed("cat /tmp/dump.log"))
         build.fail("systemctl is-active matrix-synapse.service")
         build.succeed("grep -q '%' /tmp/dump.log && grep -q 'to-chk=' /tmp/dump.log")  # pv and rsync progress

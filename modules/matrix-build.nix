@@ -38,11 +38,17 @@ let
 
   # The first boot's work, before Synapse: the snapshot into an empty database, the media seed into
   # the media store. Progress (pv, rsync) goes to ${progress} for matrix-build-wait;
-  # pg_restore's messages go to the work folder (they may quote data), never the journal.
+  # pg_restore's and rsync's messages go to the work folder (they may quote data or file names),
+  # never the journal. It never replaces a database an import has written into (state.sqlite).
   dbScript = pkgs.writeShellScript "matrix-build-db" ''
     set -euo pipefail
     umask 077
     if [ ! -e ${restored} ]; then
+      # An import's progress points into whatever database this disk had: never replace it.
+      if [ -e ${w}/state.sqlite ]; then
+        echo "${w}/state.sqlite exists but this disk never restored the snapshot: refusing to replace the database; start a fresh work folder"
+        exit 1
+      fi
       if [ -s ${w}/snapshot.dump ]; then
         size=$(stat -c %s ${w}/snapshot.dump)
         echo "restoring snapshot.dump ($size bytes) into an empty database"
@@ -65,7 +71,11 @@ let
     install -d -m 0700 -o matrix-synapse -g matrix-synapse ${config.services.matrix-synapse.dataDir} ${media}
     if [ ! -e ${seeded} ] && [ -d ${w}/media_store_seed ]; then
       echo "copying media_store_seed into the media store"
-      rsync -a --chown=matrix-synapse:matrix-synapse --info=progress2 ${w}/media_store_seed/ ${media}/ > ${progress}
+      if ! rsync -a --chown=matrix-synapse:matrix-synapse --info=progress2 --no-inc-recursive \
+          ${w}/media_store_seed/ ${media}/ > ${progress} 2> ${w}/rsync.err; then
+        echo "copying the media seed failed; rsync's messages are in ${w}/rsync.err"
+        exit 1
+      fi
       touch ${seeded}
       echo "media seed copied"
     fi
@@ -115,7 +125,9 @@ let
       runuser -u postgres -- pg_dump -Fc -Z0 matrix-synapse | pv -f -s "$size" > ${w}/build.dump.new
       mv ${w}/build.dump.new ${w}/build.dump
       echo "matrix-build-dump: copying the media store to ${w}/media_store/" >&2
-      rsync -rt --info=progress2 ${media}/ ${w}/media_store/ >&2
+      # Exactly the VM's media store: nothing left over from an earlier build reaches the laptop.
+      rsync -rt --delete --info=progress2 --no-inc-recursive ${media}/ ${w}/media_store/ >&2 2> ${w}/rsync.err \
+        || { echo "matrix-build-dump: copying the media store failed; rsync's messages are in ${w}/rsync.err" >&2; exit 1; }
       echo "matrix-build-dump: done" >&2
     '';
   };

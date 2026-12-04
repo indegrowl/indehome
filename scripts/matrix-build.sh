@@ -4,7 +4,7 @@
 #   prepare        create the work folder (0700): appservice tokens, registration.yaml and
 #                  synapse-runtime.yaml for MATRIX_SERVER_NAME (from the environment, never the
 #                  repo), and the VM's SSH key pair. Rerun keeps the tokens and the key; it refuses
-#                  once an import has started there (state.sqlite).
+#                  once an import has started there (state.sqlite), and for another server name.
 #   start          build the VM and start it headless in the background (QEMU's output in
 #                  WORK/vm.log), wait for SSH on 127.0.0.1:2222 and for the first boot's restore
 #                  of WORK/snapshot.dump (with its progress). Needs WORK/signing.key and
@@ -52,6 +52,9 @@ prepare() {
   [ -n "$name" ] || die "set MATRIX_SERVER_NAME (matrix_domain in secrets.yml)"
   [[ $name =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || die "MATRIX_SERVER_NAME is not a host name"
   [ ! -e "$WORK/state.sqlite" ] || die "$WORK/state.sqlite exists: an import started here; use a fresh work folder"
+  if [ -e "$WORK/synapse-runtime.yaml" ] && ! grep -qxF "server_name: \"$name\"" "$WORK/synapse-runtime.yaml"; then
+    die "$WORK is prepared for $(sed -n 's/^server_name: "\(.*\)"$/\1/p' "$WORK/synapse-runtime.yaml"), not $name; use a fresh work folder"
+  fi
   install -d -m 0700 "$WORK"
   chmod 0700 "$WORK"
   for t in as_token hs_token; do
@@ -73,7 +76,12 @@ EOF
 server_name: "$name"
 public_baseurl: "https://$name/"
 EOF
-  [ -s "$WORK/ssh_key" ] || { rm -f "$WORK/ssh_key.pub"; ssh-keygen -q -t ed25519 -N '' -C matrix-build -f "$WORK/ssh_key"; }
+  if [ ! -s "$WORK/ssh_key" ]; then
+    rm -f "$WORK/ssh_key.pub"
+    ssh-keygen -q -t ed25519 -N '' -C matrix-build -f "$WORK/ssh_key"
+  elif [ ! -s "$WORK/ssh_key.pub" ]; then
+    ssh-keygen -y -f "$WORK/ssh_key" | write "$WORK/ssh_key.pub"
+  fi
   chmod 0600 "$WORK/ssh_key" "$WORK/ssh_key.pub"
   log "work folder ready: $WORK"
 }
@@ -83,6 +91,11 @@ start() {
   for f in ssh_key ssh_key.pub registration.yaml synapse-runtime.yaml as_token; do
     [ -s "$WORK/$f" ] || die "$WORK/$f is missing: run prepare first"
   done
+  # The import's progress points into the database on the disk image: without the image, a new
+  # one would restore the snapshot under it (and the events it records would be gone).
+  if [ -e "$WORK/state.sqlite" ] && [ ! -e "$WORK/matrix-build.qcow2" ]; then
+    die "$WORK has an import's state.sqlite but no disk image (matrix-build.qcow2): start a fresh work folder"
+  fi
   [ -s "$WORK/signing.key" ] || die "$WORK/signing.key is missing (the laptop's, from matrix-move snapshot)"
   if [ -s "$WORK/snapshot.dump" ]; then
     rm -f "$WORK/allow-empty"
