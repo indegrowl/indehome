@@ -343,7 +343,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
   - **the login** (above);
   - **the qBittorrent download client:**
     - host `192.168.15.1`, port 8080, user `admin` with `qbittorrent_password`;
-    - category `movies` for Radarr and `tv` for Sonarr, saved under `/srv/media/downloads/<category>` (the same paths inside and outside the namespace, so no path mapping is needed);
+    - category `movies` for Radarr and `tv` for Sonarr, as labels only: everything is saved in `/srv/media/downloads`, qBittorrent's default path, so qBittorrent's config doesn't change (the same path inside and outside the namespace, so no path mapping is needed);
     - **Remove Completed on.** A torrent is removed once qBittorrent has stopped it after its 7 days of seeding (step 2). The hardlinked library file stays.
   - **the root folder;**
   - **media management:**
@@ -351,7 +351,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
     - **no recycle bin** (it would hold the space the cleanup frees);
     - importing extra files off;
     - setting permissions off (the group and umask handle them);
-    - **minimum free space 10 GB**, the roadmap's second guard below the 256 GB cap;
+    - **minimum free space 10 GB** (`minimumFreeSpaceWhenImporting`), the roadmap's second guard below the 256 GB cap. It stops imports, not grabs: the image size stays the hard limit;
     - **unmonitor files deleted from disk** on (`autoUnmonitorPreviouslyDownloadedMovies`/`…Episodes`), so the step-10 cleanup, or a hand deletion, is never downloaded again;
   - **naming**, carried over from the old stack (plain names Jellyfin reads well):
     - movie folders `{Movie Title} ({Release Year})`;
@@ -367,7 +367,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 - **Recyclarr (`services.recyclarr`):**
   - The default profiles: Radarr's "HD Bluray + WEB" and Sonarr's "WEB-1080p", each from the TRaSH template with its custom formats and scores, TRaSH's quality sizes, and "Language: Not Original" at -10000.
   - Plus "Any language" in each app: the same profile without that format.
-  - The default profile is the one new titles get.
+  - The add dialogs remember the last profile picked in the browser, so the server can't set a default. The owner picks the original-language profile once. Radarr's and Sonarr's own built-in profiles stay (nothing is deleted).
   - It runs **after** `radarr-setup` and `sonarr-setup`, and daily at 05:00, after the 03:00 backup and the 04:00 music upload. A failed run shows in `systemctl --failed`. The apps keep working with the last synced rules.
   - Recyclarr never deletes custom formats or profiles it doesn't manage. Its `delete_old_custom_formats` stays off.
 - **Memory caps:** Radarr and Sonarr `MemoryMax=1G` each, Recyclarr `512M`.
