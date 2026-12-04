@@ -191,7 +191,7 @@ The domain is already in `docs/superpowers/specs/2026-12-04-media-stack-design.m
 
 ### Task 6: Secrets, deploy, VPS and the live checks (with the owner)
 
-No new code. Each step is done by the owner or with them, and checked.
+No new code. **Guided live, one step at a time (owner, 2026-12-04):** Claude gives the owner a single step in chat, with exactly what to do and what they should see. Claude waits for the owner's result before giving the next step. If the result differs from what was expected, stop and sort it out before going on. Never hand over a list or point the owner at `docs/vps-matrix.md` to work through alone: the doc stays as a reference. Anything Claude can run itself (deploys, checks on the laptop, `check-public`) Claude runs and reports.
 
 - [ ] **Step 1: Secrets.** Set each value with `scripts/secrets.sh set NAME`:
   - `matrix_domain` from the owner.
@@ -202,7 +202,7 @@ No new code. Each step is done by the owner or with them, and checked.
 
   Nothing is echoed. Then run `bash scripts/check-public.sh`. Expected: no leaks.
 - [ ] **Step 2: Deploy.** Push to `main` (comin applies it). On the laptop, `systemctl is-active postgresql matrix-synapse matrix-authentication-service matrix-accounts` shows all `active`, and `journalctl -u matrix-accounts` shows both users created.
-- [ ] **Step 3: VPS.** Following `docs/vps-matrix.md`: the owner adds DNS, then runs the script. If it stops at the survey, bring the output back here before going on. Then `curl -s https://<domain>/.well-known/matrix/client` from the desktop returns the base URL.
+- [ ] **Step 3: VPS.** Guided as above (the steps are those in `docs/vps-matrix.md`): the owner adds DNS, then runs the script. If it stops at the survey, bring the output back here before going on. Then `curl -s https://<domain>/.well-known/matrix/client` from the desktop returns the base URL.
 - [ ] **Step 4: Phase 1 "done when", from both accounts:**
   1. Element X on the owner's Android logs in as `@indegrowl` over mobile data and gets a push notification.
   2. `@lunastixx` logs in on a second client (Element Web on the desktop at app.element.io, or a second device). In a test room, the two accounts exchange text, a photo, a voice note, a video, a file, a reply, a reaction, an edit and a delete, each seen on the other side.
