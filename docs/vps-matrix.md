@@ -40,15 +40,32 @@ ssh root@srv1996183 "bash -s -- apply '$D'" < scripts/vps-matrix-setup.sh
 
 It is safe to run again. It does this, in order:
 
-1. Looks at what runs (listening ports, nft tables, docker) and stops if 80 or 443 belongs to anything but Caddy.
-2. `pacman -S --needed caddy fail2ban`.
+1. Looks at what runs and stops, before changing anything, if: 80 or 443 belongs to anything but Caddy; nothing listens
+   on TCP 22 (the firewall would lock SSH out); any other service listens on a public port the firewall would block
+   (it prints the port and process); Docker is running; or `ss` fails. See "When the survey stops" below.
+2. `pacman -S --needed caddy fail2ban nftables python-systemd` (`nftables` is only the `nft` tool; its service stays off,
+   and `python-systemd` is what fail2ban's systemd backend needs).
 3. Writes `/etc/caddy/Caddyfile` (an existing one is kept as `Caddyfile.bak`), validates it, then enables and starts or reloads Caddy.
 4. Writes `/etc/nftables.d/indehome.nft`: its own `table inet indehome`, input policy drop, accepting loopback,
-   established traffic, ICMP, everything from `tailscale0` and `wg0`, TCP 22/80/443, UDP 51820 and 41641 (Tailscale).
+   established traffic, ICMP, DHCPv6 replies, everything from `tailscale0` and `wg0`, TCP 22/80/443, UDP 51820,
+   41641 (Tailscale) and 443 (HTTP/3).
    Loads it, and enables `indehome-nft.service` so it comes back at boot. The distro's `nftables.service` is not
    used, because it replaces the whole ruleset, and that would remove Tailscale's rules.
 5. Writes `/etc/fail2ban/jail.d/indehome.local` (sshd, 5 tries, 1 hour ban, Tailscale's `100.64.0.0/10` never banned)
-   and enables fail2ban.
+   and enables fail2ban. The script ends with `fail2ban-client status sshd` and fails if the jail is not running.
+
+### When the survey stops
+
+It prints what it found. Decide with Claude whether each thing should stay reachable, then rerun with:
+
+```sh
+ssh root@srv1996183 "EXTRA_TCP='8443' EXTRA_UDP='' ALLOW_DOCKER=1 bash -s -- apply '$D'" < scripts/vps-matrix-setup.sh
+```
+
+- `EXTRA_TCP` / `EXTRA_UDP`: space-separated ports the survey accepts and the firewall allows.
+- `ALLOW_DOCKER=1`: the survey passes with Docker running, and the firewall accepts `docker0` and `br-*`.
+
+Use the same variables on every rerun, or the table goes back to the default.
 
 SSH password login stays on. fail2ban is what limits guessing.
 
@@ -77,5 +94,5 @@ rm /etc/fail2ban/jail.d/indehome.local
 
 # Caddy
 systemctl disable --now caddy
-mv /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile    # if there was one before; otherwise delete the file
+mv /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile    # the true original (kept once, never overwritten); no .bak means there was none, so delete the file
 ```

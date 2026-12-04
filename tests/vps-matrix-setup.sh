@@ -34,16 +34,64 @@ else
   echo "skip caddyfile_parses (caddy not installed; runs in the flake check)"
 fi
 
-# A fake ss reporting nginx on 443.
+# Fake ss: prints $LISTENERS (one line per entry) in `ss -lntupH` format.
 cat > "$W/ss" <<'FAKE'
 #!/usr/bin/env bash
-echo 'LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=812,fd=6))'
-echo 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))'
+[ -n "${SS_FAIL:-}" ] && exit 1
+printf '%s\n' "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))"
+printf '%s\n' "tcp LISTEN 0 4096 127.0.0.1:8123 0.0.0.0:*"
+printf '%s\n' "udp UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*"
+printf '%s\n' "tcp LISTEN 0 4096 *:80 *:* users:((\"caddy\",pid=9,fd=3))"
+printf '%s\n' "udp UNCONN 0 0 *:443 *:* users:((\"caddy\",pid=9,fd=4))"
+printf '%s\n' "tcp LISTEN 0 4096 100.64.0.1:41642 0.0.0.0:* users:((\"tailscaled\",pid=5,fd=3))"
+[ -n "${SS_EXTRA:-}" ] && printf '%s\n' "$SS_EXTRA"
+exit 0
 FAKE
 chmod +x "$W/ss"
-mkdir "$W/root"
-out=$(SS="$W/ss" ROOT="$W/root" bash "$SCRIPT" apply home.test 2>&1); rc=$?
+cat > "$W/docker" <<'FAKE'
+#!/usr/bin/env bash
+echo "${DOCKER_STATE:-inactive}"
+FAKE
+chmod +x "$W/docker"
+export SS="$W/ss" DOCKER_CHECK="$W/docker"
+mkdir "$W/root"; export ROOT="$W/root"
+NGINX='tcp LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=812,fd=6))'
+BOT='tcp LISTEN 0 128 0.0.0.0:8443 0.0.0.0:* users:(("bot",pid=77,fd=6))'
+
+check survey_passes_clean_host 'bash "$SCRIPT" survey home.test >/dev/null 2>&1'
+out=$(SS_EXTRA=$NGINX bash "$SCRIPT" apply home.test 2>&1); rc=$?
 check refuses_when_port_taken '[ $rc -ne 0 ] && grep -q nginx <<<"$out" && [ -z "$(find $W/root -mindepth 1)" ]'
+out=$(SS_EXTRA=$BOT bash "$SCRIPT" apply home.test 2>&1); rc=$?
+check refuses_stray_listener '[ $rc -ne 0 ] && grep -q 8443 <<<"$out" && [ -z "$(find $W/root -mindepth 1)" ]'
+check extra_tcp_passes_survey 'SS_EXTRA=$BOT EXTRA_TCP=8443 bash "$SCRIPT" survey home.test >/dev/null 2>&1'
+out=$(DOCKER_STATE=active bash "$SCRIPT" apply home.test 2>&1); rc=$?
+check refuses_docker '[ $rc -ne 0 ] && grep -qi docker <<<"$out" && [ -z "$(find $W/root -mindepth 1)" ]'
+check allow_docker_passes_survey 'DOCKER_STATE=active ALLOW_DOCKER=1 bash "$SCRIPT" survey home.test >/dev/null 2>&1'
+# No sshd on 22: stop.
+cat > "$W/ss-nossh" <<'FAKE'
+#!/usr/bin/env bash
+echo 'tcp LISTEN 0 4096 *:80 *:* users:(("caddy",pid=9,fd=3))'
+FAKE
+chmod +x "$W/ss-nossh"
+out=$(SS="$W/ss-nossh" bash "$SCRIPT" survey home.test 2>&1); rc=$?
+check refuses_without_ssh_on_22 '[ $rc -ne 0 ] && grep -q "TCP 22" <<<"$out"'
+check survey_fails_closed_when_ss_fails '! SS_FAIL=1 bash "$SCRIPT" survey home.test >/dev/null 2>&1'
+
+R=$(bash "$SCRIPT" nftrules home.test)
+check nft_rules_shape '
+  grep -q "tcp dport { 22, 80, 443 }" <<<"$R" &&
+  grep -q "udp dport { 51820, 41641, 443 }" <<<"$R" &&
+  grep -q "fe80::/10 udp dport 546" <<<"$R" &&
+  [ "$(grep -c "hook " <<<"$R")" = 1 ] && grep -q "hook input" <<<"$R" &&
+  [ "$(grep -c "^table " <<<"$R")" = 2 ] && ! grep -q "^table \(ip\|ip6\|bridge\|arp\) " <<<"$R" &&
+  ! grep -q "^table inet \(filter\|tailscale\)" <<<"$R" &&
+  ! grep -q "flush ruleset" <<<"$R" &&
+  ! grep -q "docker0" <<<"$R"'
+R2=$(ALLOW_DOCKER=1 EXTRA_TCP="8443 9000" EXTRA_UDP=5000 bash "$SCRIPT" nftrules home.test)
+check nft_rules_extras '
+  grep -qF "iifname { \"docker0\", \"br-*\" } accept" <<<"$R2" &&
+  grep -q "tcp dport { 22, 80, 443, 8443, 9000 }" <<<"$R2" &&
+  grep -q "udp dport { 51820, 41641, 443, 5000 }" <<<"$R2"'
 
 check never_flushes_ruleset '! grep -q "flush ruleset" "$SCRIPT"'
 check rejects_bad_domain '! bash "$SCRIPT" caddyfile "a b" >/dev/null 2>&1 && ! bash "$SCRIPT" caddyfile "" >/dev/null 2>&1'

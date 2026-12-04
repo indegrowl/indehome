@@ -5,14 +5,25 @@
 #
 #   vps-matrix-setup.sh caddyfile DOMAIN   print the Caddyfile (no global options block)
 #   vps-matrix-setup.sh apply DOMAIN       do everything
+#   vps-matrix-setup.sh survey DOMAIN      only the read-only checks that apply starts with
+#   vps-matrix-setup.sh nftrules DOMAIN    print the firewall table
+#
+# Escape hatches, once you have decided what to do about what the survey found:
+#   EXTRA_TCP / EXTRA_UDP   space-separated ports to allow (survey and firewall)
+#   ALLOW_DOCKER=1          allow Docker being active; the firewall accepts docker0 and br-*
 #
 # The domain is never written in the repo: pass it on the command line.
-# Test seams: SS (the `ss` command) and ROOT (prefix for every file written).
+# Test seams: SS (the `ss` command), DOCKER_CHECK (prints "active" when Docker runs)
+# and ROOT (prefix for every file written).
 set -euo pipefail
 
 SS=${SS:-ss}
 ROOT=${ROOT:-/}
 ROOT=${ROOT%/}
+DOCKER_CHECK=${DOCKER_CHECK:-systemctl is-active docker}
+EXTRA_TCP=${EXTRA_TCP:-}
+EXTRA_UDP=${EXTRA_UDP:-}
+ALLOW_DOCKER=${ALLOW_DOCKER:-0}
 LAPTOP=10.77.0.2   # the laptop's end of the WireGuard tunnel
 SYNAPSE=$LAPTOP:8008
 MAS=$LAPTOP:8090
@@ -72,8 +83,17 @@ CADDY
   printf '%s\n' "$text"
 }
 
+# join_ports PORT...: "a, b, c" for an nft set.
+join_ports() { local IFS=,; local j="$*"; echo "${j//,/, }"; }
+
 nft_rules() {
-  cat <<'NFT'
+  local tcp udp docker=""
+  # shellcheck disable=SC2086
+  tcp=$(join_ports 22 80 443 $EXTRA_TCP)
+  # shellcheck disable=SC2086
+  udp=$(join_ports 51820 41641 443 $EXTRA_UDP)
+  [ "$ALLOW_DOCKER" = 1 ] && docker='iifname { "docker0", "br-*" } accept'
+  cat <<NFT
 # Our own table. Never wipe the whole ruleset: Tailscale (and Docker, if present) keep theirs.
 # Declare then delete so loading this file again replaces the table instead of failing.
 table inet indehome {}
@@ -88,8 +108,12 @@ table inet indehome {
 		meta l4proto { icmp, ipv6-icmp } accept
 		iifname "tailscale0" accept
 		iifname "wg0" accept
-		tcp dport { 22, 80, 443 } accept
-		udp dport { 51820, 41641 } accept
+		# DHCPv6 replies come from a link-local address.
+		ip6 saddr fe80::/10 udp dport 546 accept
+		$docker
+		tcp dport { $tcp } accept
+		# 443 over UDP is Caddy's HTTP/3.
+		udp dport { $udp } accept
 	}
 }
 NFT
@@ -141,39 +165,89 @@ write_if_changed() {
   chmod "$mode" "$path"
 }
 
-apply() {
-  local d=$1 listeners busy changed=()
-  local cf=$ROOT/etc/caddy/Caddyfile
-
+# survey: read-only. Stops (exit 1) before anything changes when the new default-drop
+# firewall could cut something that works today.
+survey() {
+  local listeners busy stray ssh_ok tcp_ok udp_ok
+  tcp_ok=" 22 80 443 $EXTRA_TCP "
+  udp_ok=" 51820 41641 443 $EXTRA_UDP "
   echo "==> Looking at what already runs here (changing nothing yet)"
-  listeners=$($SS -ltnpH 2>/dev/null || true)
-  busy=$(awk '$4 ~ /:(80|443)$/ && $0 !~ /"caddy"/' <<<"$listeners")
+  # Fail closed: no listener list, no go.
+  listeners=$($SS -lntupH) || { echo "Could not list listening ports with '$SS'." >&2; exit 1; }
+
+  # Normalise to: proto port process, for non-loopback listeners (and not the tunnel
+  # address, which is only reachable through wg0, accepted anyway).
+  # Works with or without the leading Netid column.
+  local rows
+  rows=$(awk '{
+      o = ($1 == "tcp" || $1 == "udp") ? 1 : 0
+      proto = o ? $1 : "tcp"
+      local_addr = $(4 + o)
+      n = split(local_addr, a, ":"); port = a[n]
+      addr = substr(local_addr, 1, length(local_addr) - length(port) - 1)
+      if (addr ~ /^127\./ || addr ~ /^\[?::1\]?$/ || addr ~ /^10\.77\.0\.1$/) next
+      proc = "-"; if (match($0, /\(\("[^"]+"/)) proc = substr($0, RSTART + 3, RLENGTH - 4)
+      print proto, port, proc
+    }' <<<"$listeners")
+
+  busy=$(awk '($2 == 80 || $2 == 443) && $3 != "caddy"' <<<"$rows")
   if [ -n "$busy" ]; then
     echo "Port 80 or 443 is already in use by something other than caddy:" >&2
     echo "$busy" >&2
     echo "Stopping before changing anything. Move that service first." >&2
     exit 1
   fi
+
+  ssh_ok=$(awk '$1 == "tcp" && $2 == 22' <<<"$rows")
+  if [ -z "$ssh_ok" ]; then
+    echo "Nothing listens on TCP 22, so the firewall could lock public SSH out. Stopping." >&2
+    exit 1
+  fi
+
+  stray=$(awk -v tcp="$tcp_ok" -v udp="$udp_ok" '
+      $3 == "caddy" || $3 == "tailscaled" { next }
+      $1 == "udp" && ($2 == 68 || $2 == 546) { next }
+      { ok = ($1 == "tcp") ? tcp : udp
+        if (index(ok, " " $2 " ") == 0) print }' <<<"$rows")
+  if [ -n "$stray" ]; then
+    echo "These listeners are open to the network on ports the new firewall would block (proto port process):" >&2
+    echo "$stray" >&2
+    echo "Stopping before changing anything. Decide with Claude, then rerun with EXTRA_TCP / EXTRA_UDP." >&2
+    exit 1
+  fi
+
+  if [ "$ALLOW_DOCKER" != 1 ] && [ "$($DOCKER_CHECK 2>/dev/null || true)" = active ]; then
+    echo "Docker is running; its containers may reach host services over docker0 or br-*," >&2
+    echo "which the new firewall would drop. Stopping. Rerun with ALLOW_DOCKER=1 to accept those interfaces." >&2
+    exit 1
+  fi
   echo "    nft tables: $(nft list tables 2>/dev/null | tr '\n' ';' || true)"
-  echo "    docker: $(systemctl is-active docker 2>/dev/null || true)"
+}
+
+apply() {
+  local d=$1 changed=()
+  local cf=$ROOT/etc/caddy/Caddyfile
+
+  survey
 
   [ "$(id -u)" -eq 0 ] || { echo "Run as root." >&2; exit 1; }
 
-  echo "==> Installing caddy and fail2ban"
-  pacman -S --needed --noconfirm caddy fail2ban
+  echo "==> Installing caddy, fail2ban, nftables (the tool only; its service stays off) and python-systemd"
+  pacman -S --needed --noconfirm caddy fail2ban nftables python-systemd
 
   echo "==> Writing $cf"
   local new was_active=no had_old=no
   new=$(caddyfile "$d")
   [ -e "$cf" ] && had_old=yes
-  if [ "$had_old" = yes ] && [ "$(cat "$cf")" != "$new" ]; then
+  # Only the very first original is kept, so undo restores the true original.
+  if [ "$had_old" = yes ] && [ "$(cat "$cf")" != "$new" ] && [ ! -e "$cf.bak" ]; then
     cp -a "$cf" "$cf.bak"
     echo "    kept the old one as $cf.bak"
   fi
   if write_if_changed "$cf" "$new"; then
     changed+=("$cf")
     if ! caddy validate --config "$cf" --adapter caddyfile; then
-      if [ -e "$cf.bak" ]; then mv "$cf.bak" "$cf"; else rm -f "$cf"; fi
+      if [ -e "$cf.bak" ]; then cp -a "$cf.bak" "$cf"; else rm -f "$cf"; fi
       echo "Caddyfile did not validate; put the old one back." >&2
       exit 1
     fi
@@ -182,7 +256,7 @@ apply() {
   systemctl enable --now caddy
   [ "$was_active" = yes ] && systemctl reload caddy
 
-  echo "==> Firewall: table inet indehome (policy drop; 22, 80, 443, udp 51820 and 41641, wg0, tailscale0, ICMP)"
+  echo "==> Firewall: table inet indehome (policy drop; see $ROOT/etc/nftables.d/indehome.nft)"
   local rules=$ROOT/etc/nftables.d/indehome.nft unit=$ROOT/etc/systemd/system/indehome-nft.service
   write_if_changed "$rules" "$(nft_rules)" && changed+=("$rules")
   nft -c -f "$rules"
@@ -194,9 +268,18 @@ apply() {
 
   echo "==> fail2ban for sshd"
   local jail=$ROOT/etc/fail2ban/jail.d/indehome.local
-  write_if_changed "$jail" "$(f2b_jail)" && changed+=("$jail")
+  local jail_changed=no
+  write_if_changed "$jail" "$(f2b_jail)" && { changed+=("$jail"); jail_changed=yes; }
   systemctl enable --now fail2ban
-  systemctl reload fail2ban || true
+  [ "$jail_changed" = yes ] && systemctl restart fail2ban
+  # Fail loudly if the jail is not running (it takes a moment to come up).
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    fail2ban-client status sshd >/dev/null 2>&1 && break
+    [ "$i" -eq 10 ] && { fail2ban-client status sshd >&2; echo "fail2ban's sshd jail is not running." >&2; exit 1; }
+    sleep 1
+  done
+  fail2ban-client status sshd
 
   echo
   if [ ${#changed[@]} -eq 0 ]; then echo "Nothing changed; everything was already in place."
@@ -207,10 +290,13 @@ apply() {
 }
 
 [ $# -eq 2 ] || usage
+[[ $EXTRA_TCP$EXTRA_UDP =~ ^[0-9\ ]*$ ]] || { echo "EXTRA_TCP / EXTRA_UDP take port numbers only." >&2; exit 2; }
 cmd=$1 domain=$2
 valid_domain "$domain" || { echo "Bad domain: '$domain'" >&2; exit 2; }
 case $cmd in
   caddyfile) caddyfile "$domain" ;;
   apply) apply "$domain" ;;
+  survey) survey ;;
+  nftrules) nft_rules ;;
   *) usage ;;
 esac
