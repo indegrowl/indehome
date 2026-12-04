@@ -11,6 +11,8 @@ let
     "rclone_client_id"
     "rclone_client_secret"
     "rclone_token"
+    "surfshark_private_key"
+    "surfshark_address"
   ];
 in
 {

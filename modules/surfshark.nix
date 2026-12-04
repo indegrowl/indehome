@@ -1,0 +1,118 @@
+# The `surf` network namespace (VPN-Confinement): its only way out is Surfshark's WireGuard.
+# If the tunnel is down, nothing in the namespace reaches anything (kill switch); services join
+# it with `systemd.services.<name>.vpnConfinement = { enable = true; vpnNamespace = "surf"; }`.
+#
+# The server is pinned (Singapore, its public key below): the repo says which server is in use,
+# and if Surfshark changes the key the tunnel stops working instead of going somewhere else.
+#
+# The WireGuard file is written at every start of surf.service into /run/surf/wg.conf (root, 0600)
+# from secrets.yml, so the private key never reaches this repo or the Nix store. The endpoint is
+# the IPv4 address the pinned hostname resolves to on the host at that moment: VPN-Confinement's
+# start script needs an IP, since the namespace has no DNS until the tunnel is up. If the name
+# doesn't resolve yet (boot before Wi-Fi, a DNS hiccup), surf.service fails and retries every 30 s.
+#
+# Host firewall: VPN-Confinement adds iptables rules (iptables-nft, its own `ip nat` table) for
+# the port mappings. They live next to the NixOS nftables firewall: with
+# networking.nftables.flushRuleset off (the default here), a firewall reload only replaces the
+# NixOS tables, so the mappings survive it.
+{ config, lib, pkgs, inputs, ... }:
+let
+  cfg = config.indehome.surfshark;
+  inherit (lib) mkOption types;
+  getent = "${pkgs.getent}/bin/getent";
+  awk = "${pkgs.gawk}/bin/awk";
+in
+{
+  imports = [ inputs.vpn-confinement.nixosModules.default ];
+
+  options.indehome.surfshark = {
+    endpointHost = mkOption {
+      type = types.str;
+      default = "sg-sng.prod.surfshark.com";
+      description = "Pinned Surfshark server, resolved to an IPv4 address at each start of surf.service.";
+    };
+    endpointPort = mkOption {
+      type = types.port;
+      default = 51820;
+      description = "The server's WireGuard port.";
+    };
+    publicKey = mkOption {
+      type = types.str;
+      # Surfshark's server list, 2026-12-04 (public, not secret).
+      default = "MGfgkhJsMVMTO33h1wr76+z6gQr/93VcGdClfbaPsnU=";
+      description = "The pinned server's WireGuard public key.";
+    };
+    dns = mkOption {
+      type = types.listOf types.str;
+      default = [ "162.252.172.57" "149.154.159.92" ];
+      description = "DNS servers inside the tunnel (Surfshark's); the namespace may use no other.";
+    };
+    privateKeyFile = mkOption {
+      type = types.str;
+      default = config.sops.secrets.surfshark_private_key.path;
+      description = "File holding the WireGuard private key.";
+    };
+    addressFile = mkOption {
+      type = types.str;
+      default = config.sops.secrets.surfshark_address.path;
+      description = "File holding the interface address(es), e.g. 10.14.0.2/16.";
+    };
+    allowedIngress = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = ''
+        Sources allowed to reach the namespace's mapped ports. The home LAN is always in it (set
+        below as a normal definition, so other modules' entries are added to it, not replacing it).
+      '';
+    };
+  };
+
+  config = {
+    indehome.surfshark.allowedIngress = [ "192.168.1.0/24" ];
+
+    vpnNamespaces.surf = {
+      enable = true;
+      wireguardConfigFile = "/run/surf/wg.conf";
+      allowedIngress = cfg.allowedIngress;
+    };
+
+    # The namespace restarts when a Surfshark secret changes.
+    sops.secrets.surfshark_private_key.restartUnits = [ "surf.service" ];
+    sops.secrets.surfshark_address.restartUnits = [ "surf.service" ];
+
+    systemd.services.surf = {
+      preStart = ''
+        set -eu
+        umask 077
+        ip=$(${getent} ahostsv4 ${lib.escapeShellArg cfg.endpointHost} | ${awk} 'NR == 1 { print $1 }') || true
+        if [ -z "$ip" ]; then
+          echo "surf: ${cfg.endpointHost} does not resolve (yet); retrying in 30 s" >&2
+          exit 1
+        fi
+        address=$(cat ${lib.escapeShellArg cfg.addressFile})
+        allowed="0.0.0.0/0"
+        case "$address" in *:*) allowed="0.0.0.0/0, ::/0" ;; esac
+        {
+          echo "[Interface]"
+          echo "PrivateKey = $(cat ${lib.escapeShellArg cfg.privateKeyFile})"
+          echo "Address = $address"
+          echo "DNS = ${lib.concatStringsSep ", " cfg.dns}"
+          echo
+          echo "[Peer]"
+          echo "PublicKey = ${cfg.publicKey}"
+          echo "AllowedIPs = $allowed"
+          echo "Endpoint = $ip:${toString cfg.endpointPort}"
+          echo "PersistentKeepalive = 25"
+        } > /run/surf/wg.conf.new
+        mv /run/surf/wg.conf.new /run/surf/wg.conf
+      '';
+      serviceConfig = {
+        RuntimeDirectory = "surf";
+        RuntimeDirectoryMode = "0700";
+        Restart = "on-failure";
+        RestartSec = 30;
+      };
+      unitConfig.StartLimitIntervalSec = 0;
+    };
+  };
+}
