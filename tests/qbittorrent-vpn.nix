@@ -3,7 +3,8 @@
 # contacts the real Surfshark. Checks: traffic exits from the tunnel address, no LAN and no DNS
 # outside the tunnel, the generated wg config is private with an IP endpoint, the mapped web port
 # answers the LAN only, the kill switch holds when the server is unreachable, and an endpoint that
-# doesn't resolve at start is retried until it does.
+# doesn't resolve at start is retried until it does. qBittorrent runs inside the namespace with
+# its declared settings and login; its web UI is the mapped port.
 { pkgs, inputs }:
 let
   keys = import "${inputs.nixpkgs}/nixos/tests/wireguard/snakeoil-keys.nix";
@@ -18,6 +19,11 @@ let
     exec ip netns exec surf unshare --mount sh -c 'mount -t tmpfs none /run/nscd && exec "$@"' in-surf "$@"
   '';
 
+  # Hash of the test password `test-pass`, made with the repo's script (fixed salt: reproducible).
+  qbtHash = pkgs.runCommand "qbt-test-hash" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    printf 'test-pass\n' | QBT_SALT_B64=AAAAAAAAAAAAAAAAAAAAAA== python3 ${../scripts/qbt-password-hash.py} > $out
+  '';
+
   client = vlan: ip: { lib, ... }: {
     virtualisation.vlans = [ vlan ];
     networking.interfaces.eth1.ipv4.addresses = lib.mkForce [{ address = ip; prefixLength = 24; }];
@@ -29,7 +35,7 @@ pkgs.testers.runNixOSTest {
   node.specialArgs = { inherit inputs; };
   nodes = {
     laptop = { lib, pkgs, ... }: {
-      imports = [ ../modules/secrets.nix ../modules/surfshark.nix ];
+      imports = [ ../modules/secrets.nix ../modules/surfshark.nix ../modules/media-storage.nix ../modules/qbittorrent.nix ];
       users.users.home.isNormalUser = true; # secrets.nix sets its password file; base.nix (not imported) declares it
       virtualisation.vlans = [ 1 2 ];
       networking.interfaces.eth1.ipv4.addresses = lib.mkForce [{ address = "192.168.1.5"; prefixLength = 24; }];
@@ -48,16 +54,17 @@ pkgs.testers.runNixOSTest {
       environment.etc."surf-test/private_key" = { text = laptopKey.privateKey; mode = "0400"; };
       environment.etc."surf-test/address".text = "10.14.0.2/16";
 
-      # Test-only stand-in for qBittorrent's web UI (task 2 replaces it).
-      vpnNamespaces.surf.portMappings = [ 8080 ];
-      systemd.services.echo8080 = {
-        wantedBy = [ "multi-user.target" ];
-        vpnConfinement = { enable = true; vpnNamespace = "surf"; };
-        serviceConfig = {
-          ExecStart = "${pkgs.python3}/bin/python3 -m http.server 8080";
-          WorkingDirectory = "/var/empty";
-        };
-      };
+      # The test system's dhcpcd must leave the namespace's links alone (the laptop runs NetworkManager).
+      networking.dhcpcd.denyInterfaces = [ "surf-br" "veth-surf*" ];
+
+      # Small images, as in tests/media-storage.nix.
+      indehome.media.imageSize = "1G";
+      indehome.music.imageSize = "512M";
+      virtualisation.diskSize = 4096;
+      virtualisation.memorySize = 2048;
+
+      indehome.qbittorrent.passwordHashFile = "/etc/qbt-test/hash";
+      environment.etc."qbt-test/hash" = { source = qbtHash; mode = "0400"; };
 
       environment.systemPackages = [ pkgs.curl pkgs.dnsutils inSurf ];
     };
@@ -110,6 +117,8 @@ pkgs.testers.runNixOSTest {
     outside = client 2 "192.168.2.50";
   };
   testScript = ''
+    import json
+
     start_all()
     vpn.wait_for_unit("nginx.service")
     vpn.wait_for_unit("dnsmasq.service")
@@ -130,10 +139,10 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("grep -qE '^Endpoint *= *192\\.168\\.1\\.20:51820$' /run/surf/wg.conf")
 
     with subtest("web port: LAN yes, other subnets no"):
-        laptop.wait_for_unit("echo8080.service")
-        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/", timeout=60)
+        laptop.wait_for_unit("qbittorrent.service")
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
         laptop.succeed("systemctl reload nftables.service")  # a firewall reload keeps the port mapping
-        lan.succeed("curl -sf --max-time 5 http://192.168.1.5:8080/")
+        lan.succeed("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null")
         laptop.succeed("nft list chain inet surf-ingress forward | grep -qE 'ip saddr .*192\\.168\\.1\\.0/24.* accept'")
         laptop.succeed("nft list chain inet surf-ingress forward | grep -qE 'counter packets 0 '")  # LAN traffic never hit the drop
         outside.succeed("ping -c 1 -W 2 192.168.2.5")  # the laptop is reachable from there
@@ -161,5 +170,85 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("rm /etc/hosts; mv /etc/hosts.bak /etc/hosts")
         laptop.wait_for_unit("surf.service", timeout=90)
         laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=60)
+        # qBittorrent was stopped with surf (BindsTo); it must come back on its own.
+        laptop.wait_for_unit("qbittorrent.service", timeout=90)
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
+
+    with subtest("qBittorrent runs in the namespace and its web UI is LAN-only"):
+        laptop.wait_for_unit("qbittorrent.service")
+        laptop.succeed("ip netns pids surf | grep -qx $(systemctl show -p MainPID --value qbittorrent.service)")
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
+        outside.fail("curl -sf --max-time 5 http://192.168.2.5:8080/")
+
+    # qBittorrent 5.3 answers a good login with 204 and a session cookie (QBT_SID_<port>), no "Ok." body;
+    # a wrong one with 401.
+    def login():
+        lan.succeed("rm -f /tmp/jar; curl -sf -c /tmp/jar -o /dev/null -w '%{http_code}' -d 'username=admin&password=test-pass' http://192.168.1.5:8080/api/v2/auth/login | grep -qx 204")
+        lan.succeed("grep -qP '\\tQBT_SID_8080\\t.+' /tmp/jar")
+
+    with subtest("declared login works, wrong password refused"):
+        login()
+        lan.succeed("curl -s -o /dev/null -w '%{http_code}' -d 'username=admin&password=wrong' http://192.168.1.5:8080/api/v2/auth/login | grep -qx 401")
+        lan.fail("curl -sf -c /tmp/jar2 -d 'username=admin&password=wrong' http://192.168.1.5:8080/api/v2/auth/login")
+        lan.fail("grep -q QBT_SID /tmp/jar2")
+
+    def prefs():
+        return json.loads(lan.succeed("curl -sf -b /tmp/jar http://192.168.1.5:8080/api/v2/app/preferences"))
+
+    with subtest("declared settings are in force"):
+        login()
+        p = prefs()
+        want = {
+            "save_path": "/srv/media/downloads",
+            "temp_path_enabled": False,
+            "max_seeding_time_enabled": True,
+            "max_seeding_time": 10080,
+            "max_ratio_enabled": False,
+            "max_ratio_act": 0,  # ShareLimitAction::Stop in qBittorrent 5.x
+            "listen_port": 51413,
+            "current_network_interface": "surf0",
+            "dht": True,
+            "pex": True,
+            "lsd": True,
+            "upnp": False,
+            "encryption": 0,  # prefer
+            "add_stopped_enabled": False,
+            "queueing_enabled": False,
+            "dl_limit": 0,
+            "up_limit": 0,
+        }
+        for k, v in want.items():
+            assert p.get(k) == v, f"{k} = {p.get(k)!r}, want {v!r}"
+
+    with subtest("a setting changed in the web page is undone by a restart"):
+        lan.succeed("curl -sf -b /tmp/jar --data-urlencode 'json={\"max_seeding_time\":5}' http://192.168.1.5:8080/api/v2/app/setPreferences")
+        assert prefs()["max_seeding_time"] == 5
+        laptop.succeed("systemctl restart qbittorrent.service")
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=60)
+        login()
+        assert prefs()["max_seeding_time"] == 10080
+
+    with subtest("password hash never in the store or the unit"):
+        conf = "/var/lib/qBittorrent/qBittorrent/config/qBittorrent.conf"
+        laptop.succeed(f"test \"$(stat -c '%U %a' {conf})\" = 'qbittorrent 600'")
+        laptop.succeed(f"grep -qF \"$(cat /etc/qbt-test/hash)\" {conf}")
+        laptop.fail("grep -rqF \"$(cat /etc/qbt-test/hash)\" /etc/systemd/system/qbittorrent.service* $(systemctl show -p FragmentPath --value qbittorrent.service) $(systemctl cat qbittorrent.service | grep -o '/nix/store/[^ \"]*' | sort -u)")
+
+    with subtest("files land in downloads, group media, group-writable"):
+        laptop.succeed("systemd-run --wait -p User=qbittorrent -p UMask=0002 touch /srv/media/downloads/x")
+        laptop.succeed("stat -c '%G %a' /srv/media/downloads/x | grep -qE '^media (664|2664)$'")
+        # The service itself runs with that umask and the media group.
+        laptop.succeed("test \"$(systemctl show -p UMask --value qbittorrent.service)\" = 0002")
+        laptop.succeed("grep ^Groups: /proc/$(systemctl show -p MainPID --value qbittorrent.service)/status | grep -qw 2000")  # gid of media
+
+    with subtest("restarting surf brings qBittorrent back"):
+        laptop.succeed("systemctl restart surf.service")
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=90)
+
+    with subtest("no media image, no qBittorrent"):
+        laptop.succeed("systemctl stop srv-media.mount")
+        laptop.fail("systemctl is-active qbittorrent.service")
+        laptop.succeed("systemctl start srv-media.mount qbittorrent.service")
+        laptop.wait_for_unit("qbittorrent.service")
   '';
 }

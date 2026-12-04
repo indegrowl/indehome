@@ -86,6 +86,12 @@ in
       message = "modules/surfshark.nix: its forward rules need the nftables firewall.";
     }];
 
+    # NetworkManager must leave the namespace's bridge and veth links alone.
+    networking.networkmanager.unmanaged = lib.mkIf config.networking.networkmanager.enable [
+      "interface-name:surf-br"
+      "interface-name:veth-surf*"
+    ];
+
     networking.firewall.filterForward = true;
     networking.nftables.tables.surf-ingress = {
       family = "inet";

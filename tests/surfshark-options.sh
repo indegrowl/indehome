@@ -18,7 +18,11 @@ has sops.secrets.surfshark_private_key.restartUnits surf.service
 has sops.secrets.surfshark_address.restartUnits surf.service
 # VPN-Confinement turns on forwarding: the forward filter is on, and only allowedIngress may enter surf-br.
 chk networking.firewall.filterForward true
-has networking.nftables.tables.surf-ingress.content 'ip saddr { 192.168.1.0/24 } accept'
+# The home LAN and the bridge (host apps reaching qBittorrent), nothing else.
+has networking.nftables.tables.surf-ingress.content 'ip saddr { 192.168.15.5, 192.168.1.0/24 } accept'
 # A firewall reload must not flush VPN-Confinement's iptables-nft port mappings.
 chk networking.nftables.flushRuleset false
+# NetworkManager leaves the namespace's links alone.
+has networking.networkmanager.unmanaged '"interface-name:surf-br"'
+has networking.networkmanager.unmanaged '"interface-name:veth-surf*"'
 exit $r

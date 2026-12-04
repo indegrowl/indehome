@@ -37,6 +37,11 @@
             bash ${./tests/connectivity-guard.sh} ${./pkgs/connectivity-guard.sh}
             touch $out
           '';
+        qbt-password-hash = pkgs.runCommand "qbt-password-hash-tests"
+          { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
+            bash ${./tests/qbt-password-hash.sh} ${./scripts/qbt-password-hash.py}
+            touch $out
+          '';
         laptop-scripts = pkgs.runCommand "laptop-scripts-tests"
           { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.shellcheck ]; } ''
             shellcheck -s bash ${./pkgs/charge-cap.sh} ${./pkgs/backlights-off.sh} ${./pkgs/comin-kick.sh}
