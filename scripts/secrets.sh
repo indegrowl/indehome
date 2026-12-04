@@ -38,6 +38,8 @@ case ${1:-} in
     name=${2:?usage: secrets.sh set NAME < value}
     grep -qE "^$name:" "$REPO/secrets.example.yml" || { echo "unknown secret name: $name" >&2; exit 2; }
     value=$(cat)
+    # A failed pipe (e.g. an aborted rclone authorize) must not wipe a working value.
+    [ -n "$value" ] || { echo "refusing to set $name to an empty value" >&2; exit 3; }
     scp -q "$TARGET:$REMOTE" "$TMP/secrets.yml"
     # sops set wants a JSON value: encode the text as a JSON string, passed through stdin.
     printf '%s' "$value" | "$NIX" nix shell nixpkgs#sops nixpkgs#jq -c sh -c \
