@@ -28,6 +28,7 @@ let
   indexer = { name, implementation, definitionFile ? null, fields ? { }, secretFields ? { }, tags ? [ ] }: {
     inherit name implementation definitionFile secretFields tags;
     enable = true;
+    redirect = false;
     priority = 25;
     appProfileId = 1;
     fields = {
@@ -191,8 +192,12 @@ in
       wantedBy = [ "prowlarr.service" ];
       vpnConfinement = { enable = true; vpnNamespace = "surf"; };
       restartTriggers = [ declaration ];
+      unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
         Type = "oneshot";
+        # Prowlarr slow to answer, or a call failing: try again, without a start limit (as surf).
+        Restart = "on-failure";
+        RestartSec = 30;
         ExecStart = "${pkgs.python3}/bin/python3 ${../pkgs/arr-setup.py} ${declaration}";
         StateDirectory = "arr-setup";
         StateDirectoryMode = "0700";

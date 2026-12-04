@@ -41,6 +41,10 @@ chk systemd.services.prowlarr-setup.serviceConfig.Type '"oneshot"'
 has systemd.services.prowlarr-setup.after prowlarr.service
 has systemd.services.prowlarr-setup.partOf prowlarr.service
 has systemd.services.prowlarr-setup.wantedBy prowlarr.service
+# Not failed for good when Prowlarr is slow or a call fails: retried every 30 s, no start limit.
+chk systemd.services.prowlarr-setup.serviceConfig.Restart '"on-failure"'
+chk systemd.services.prowlarr-setup.serviceConfig.RestartSec 30
+chk systemd.services.prowlarr-setup.unitConfig.StartLimitIntervalSec 0
 chk systemd.services.prowlarr-setup.serviceConfig.StateDirectory '"arr-setup"'
 chk systemd.services.prowlarr-setup.serviceConfig.StateDirectoryMode '"0700"'
 chk systemd.services.prowlarr-setup.serviceConfig.ProtectSystem '"strict"'
@@ -53,6 +57,7 @@ dchk 'map (i: i.name) d.indexers' '["1337x","The Pirate Bay","YTS","Nyaa","EZTV"
 dchk '[ d.apiKeyFile d.login.passwordFile ]' '["/run/secrets/prowlarr_api_key","/run/secrets/prowlarr_password"]'
 dchk 'map (i: i.secretFields) d.indexers' '[{},{},{},{},{},{"password":"/run/secrets/rutracker_password","username":"/run/secrets/rutracker_username"}]'
 dchk 'builtins.filter (n: builtins.match "(.*[Pp]assword.*|.*[Uu]sername.*|.*[Aa]pi[Kk]ey.*)" n != null) (builtins.concatMap (i: builtins.attrNames i.fields) d.indexers)' '[]'
+dchk 'map (i: i.redirect) d.indexers' '[false,false,false,false,false,false]'
 dchk 'builtins.attrNames d.login' '["passwordFile","username"]'
 chk services.restic.backups.drive.paths '["/home","/var/lib"]'
 exit $r

@@ -194,12 +194,12 @@ class ArrSetupTest(unittest.TestCase):
                          "tags": ["flaresolverr"]}],
             "indexers": [
                 {"name": "RuTracker", "implementation": "RuTracker", "definitionFile": None,
-                 "enable": True, "priority": 25, "appProfileId": 1,
+                 "enable": True, "priority": 25, "appProfileId": 1, "redirect": False,
                  "fields": {"baseUrl": "https://rutracker.org/", "russianLetters": False},
                  "secretFields": {"username": self.p("ru_user"), "password": self.p("ru_pass")},
                  "tags": ["flaresolverr"]},
                 {"name": "1337x", "implementation": "Cardigann", "definitionFile": "1337x",
-                 "enable": True, "priority": 30, "appProfileId": 1,
+                 "enable": True, "priority": 30, "appProfileId": 1, "redirect": False,
                  "fields": {"apiurl": "apibay.org"}, "secretFields": {}, "tags": []},
             ]}}
 
@@ -296,6 +296,18 @@ class ArrSetupTest(unittest.TestCase):
             ("PUT", "/api/v1/config/host/1"),
             ("PUT", "/api/v1/indexer/%d?forceSave=true" % x["id"])])
         self.assertEqual(self.fields(self.indexer("1337x"))["apiurl"], "apibay.org")
+
+    def test_redirect_drift_corrected(self):
+        self.run_ok()
+        x = self.indexer("1337x")
+        x["redirect"] = True
+        start = len(self.fake.requests)
+        r = self.run_ok()
+        self.assertIn("changed: indexer 1337x (updated)", r.stdout)
+        self.assertEqual(self.writes(start), [
+            ("PUT", "/api/v1/config/host/1"),
+            ("PUT", "/api/v1/indexer/%d?forceSave=true" % x["id"])])
+        self.assertFalse(self.indexer("1337x")["redirect"])
 
     def test_undeclared_left_alone(self):
         manual = {"id": 99, "name": "Manual", "implementation": "Cardigann", "enable": True,

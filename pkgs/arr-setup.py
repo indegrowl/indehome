@@ -177,7 +177,7 @@ def setup_prowlarr(decl, state, report):
         hashes = {f: sha256(v) for f, v in secrets.items()}
         keys = {f: "prowlarr/indexer/%s/%s" % (name, f) for f in secrets}
         top = {"enable": d["enable"], "priority": d["priority"], "appProfileId": d["appProfileId"],
-               "tags": tag_ids(d.get("tags", []))}
+               "redirect": d["redirect"], "tags": tag_ids(d.get("tags", []))}
         item = current.get(name)
         if item is None:
             if schemas is None:
