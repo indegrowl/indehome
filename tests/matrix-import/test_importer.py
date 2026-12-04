@@ -56,7 +56,7 @@ class Base(unittest.TestCase):
         tags = [e["content"]["org.indehome.import"]["id"] for e in self.fake.tagged(room)]
         self.assertEqual(tags, [m.source_id for m in msgs])
         seen = [(e["content"]["org.indehome.import"]["id"], e["content"]["org.indehome.import"]["part"])
-                for e in self.fake.events(room)]
+                for e in self.fake.ours(room)]
         self.assertEqual(len(seen), len(set(seen)))
 
 
@@ -67,7 +67,7 @@ class ImportTests(Base):
         self.assertEqual(c.server_name, fake_synapse.SERVER)
         self.assert_complete(room, msgs)
         by_id = {}
-        for e in self.fake.events(room):
+        for e in self.fake.ours(room):
             t = e["content"]["org.indehome.import"]
             by_id[(t["id"], t["part"])] = e
         for m in msgs:
@@ -187,7 +187,7 @@ class ImportTests(Base):
         tag = stored["content"]["org.indehome.import"]
         self.assertEqual(self.state.event(room, tag["id"], tag["part"]), stored["event_id"])
         self.assert_complete(room, msgs)
-        self.assertEqual(len(self.fake.events(room)), self.parts(msgs))
+        self.assertEqual(len(self.fake.ours(room)), self.parts(msgs))
 
     def test_restart_after_unrecorded_send_no_duplicate(self):
         self.fake.drop_send = 10
@@ -196,10 +196,73 @@ class ImportTests(Base):
         self.fake.forget_txns()  # Synapse restarted: the transaction cache is gone
         c, room, msgs, last = self.import_all()
         self.assert_complete(room, msgs)
-        self.assertEqual(len(self.fake.events(room)), self.parts(msgs))
+        self.assertEqual(len(self.fake.ours(room)), self.parts(msgs))
         back = [r for r in self.fake.of("GET", "/messages") if r["query"].get("dir") == "b"]
-        self.assertTrue(back and all(r["user"] == OWNER and r["query"]["limit"] == "1"
-                                     for r in back))
+        self.assertTrue(back and all(r["user"] == OWNER for r in back))
+
+    def test_restart_with_untagged_events_after_the_lost_send_no_duplicate(self):
+        self.fake.drop_send = 10
+        with self.assertRaises(ServerError):
+            self.import_all(self.client(retries=0))
+        room = self.state.room()
+        self.fake.forget_txns()
+        # a membership change and a live message land after the lost send
+        self.fake.join(room, BHAVANA)
+        self.fake.inject(room, BHAVANA, "m.room.message", {"msgtype": "m.text", "body": "SECRET-live"})
+        members = len(self.fake.members(room))
+        c, room, msgs, last = self.import_all()
+        self.assert_complete(room, msgs)
+        self.assertEqual(len(self.fake.ours(room)), self.parts(msgs))
+        self.assertEqual(len(self.fake.members(room)), members)  # the rerun joined nobody
+
+    def test_rerun_adds_no_membership_event(self):
+        c, room, msgs, last = self.import_all(stop_after=3)
+        members = len(self.fake.members(room))
+        self.assertEqual(members, 3)  # owner join, bhavana invite, bhavana join
+        self.import_all()
+        self.import_all()
+        self.assertEqual(len(self.fake.members(room)), members)
+        self.assertEqual(len(self.fake.of("POST", "/join/")), 1)
+
+    def test_reconcile_never_picks_an_older_tagged_event(self):
+        # the newest tagged event is recorded; an older tagged one is not: nothing is recorded
+        c, room, msgs, last = self.import_all(stop_after=3)
+        older = self.fake.tagged(room)[0]
+        self.state.db.execute("DELETE FROM events WHERE event_id = ?", (older["event_id"],))
+        self.state.db.commit()
+        self.fake.inject(room, OWNER, "m.room.message", {"msgtype": "m.text", "body": "SECRET-x"})
+        self.fake.forget_txns()  # so a re-send shows as a new event
+        n = len(self.fake.of("GET", "/messages"))
+        self.import_all(stop_after=1)
+        tag = older["content"]["org.indehome.import"]
+        self.assertNotEqual(self.state.event(room, tag["id"], "msg"), older["event_id"])
+        # paged back only as far as the newest tagged event
+        back = self.fake.of("GET", "/messages")[n:]
+        self.assertEqual(len(back), 1)
+        self.assertEqual(back[0]["query"].get("dir"), "b")
+
+    def test_reconcile_scan_is_bounded(self):
+        c, room, msgs, last = self.import_all(stop_after=2)
+        for i in range(600):
+            self.fake.inject(room, BHAVANA, "m.room.message", {"msgtype": "m.text", "body": "x"})
+        n = len(self.fake.requests)
+        self.import_all(stop_after=1)
+        back = [r for r in self.fake.requests[n:] if r["path"].endswith("/messages")]
+        self.assertLessEqual(sum(int(r["query"]["limit"]) for r in back), 500)
+        self.assertEqual(len(self.fake.tagged(room)), 3)
+
+    def test_dropped_response_reconcile_makes_one_attempt_per_round(self):
+        # the lost answer, a lost cache, a live event and a failing first look-back:
+        # one backoff ladder (1, 2), no inner retries, still exactly one copy
+        def dropped():
+            self.fake.fail, self.fake.fail_code, self.fake.fail_path = 1, 502, "/messages"
+            self.fake.inject(self.state.room(), BHAVANA, "m.room.message",
+                             {"msgtype": "m.text", "body": "SECRET-live"})
+        self.fake.drop_send, self.fake.forget_on_drop, self.fake.on_drop = 3, True, dropped
+        c, room, msgs, last = self.import_all()
+        self.assert_complete(room, msgs)
+        self.assertEqual(len(self.fake.ours(room)), self.parts(msgs))
+        self.assertEqual(self.sleeps, [1, 2])
 
     def test_dropped_response_retried_in_the_same_run(self):
         self.fake.drop_send = 3
@@ -211,7 +274,7 @@ class ImportTests(Base):
         self.fake.drop_send, self.fake.forget_on_drop = 3, True
         c, room, msgs, last = self.import_all()
         self.assert_complete(room, msgs)
-        self.assertEqual(len(self.fake.events(room)), self.parts(msgs))
+        self.assertEqual(len(self.fake.ours(room)), self.parts(msgs))
         self.assertEqual(len(self.fake.of("PUT", "/send/")), self.parts(msgs))
         self.assertEqual(self.sleeps, [1])
 
@@ -391,8 +454,8 @@ class StubClient:
     """Answers sends with $e<seq> (the progress tests need no HTTP)."""
     max_upload = 100
 
-    def last_event(self, room):
-        return None
+    def back(self, room, from_token, limit, retry=True):
+        return {"chunk": []}
 
     def send(self, room, who, etype, content, ts, txn, before_retry=None):
         return "$e" + content["org.indehome.import"]["id"].split(":")[1]
@@ -421,7 +484,7 @@ class CheckTests(Base):
         clock = iter(range(0, 1000, 10))
         self.assertEqual(check(c, self.state, room, exp, progress=lines.append,
                                clock=lambda: float(next(clock))), res)
-        total = len(self.fake.events(room))
+        total = len(self.fake.ours(room))
         self.assertEqual(lines, [f"checked 50/{total} events 5.0/s ETA 0h01m"])
         dup = dict(self.fake.tagged(room)[3]["content"])
         self.fake.inject(room, OWNER, "m.room.message", dup)

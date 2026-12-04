@@ -4,7 +4,9 @@ Records every request, and can fail the next N requests (502 or another code, op
 those whose path contains a string), drop the connection without an answer, answer 429 with
 retry_after_ms, or store the Nth send and drop its response. Like real Synapse for appservice
 requests (no device), transaction IDs are only remembered until a restart: forget_txns()
-simulates one, and forget_on_drop forgets them right after the dropped send.
+simulates one, and forget_on_drop forgets them right after the dropped send; on_drop() runs
+then too (e.g. to land a live event). Like Synapse, createRoom and every join (even a repeated
+one) add membership events to the timeline.
 """
 import json
 import threading
@@ -18,7 +20,7 @@ AS_USER = f"@importer:{SERVER}"
 
 class FakeSynapse:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.requests = []        # {"method", "path", "query", "body", "user"}
         self.rooms = {}           # room_id -> {"create": body, "members": set, "events": [ev]}
         self.txns = {}            # (user, room, txn) -> event_id
@@ -34,6 +36,7 @@ class FakeSynapse:
         self.limit_ms = 0
         self.drop_send = None     # store the send with this number (1-based) and drop its response
         self.forget_on_drop = False
+        self.on_drop = None
         self.sends = 0
         self.next_id = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -65,12 +68,28 @@ class FakeSynapse:
         return [e for e in self.events(room)
                 if e["content"].get("org.indehome.import", {}).get("part") == part]
 
-    def inject(self, room, sender, etype, content):
+    def ours(self, room):
+        """Every event carrying an import tag."""
+        return [e for e in self.events(room) if "org.indehome.import" in e["content"]]
+
+    def members(self, room):
+        return [e for e in self.events(room) if e["type"] == "m.room.member"]
+
+    def inject(self, room, sender, etype, content, state_key=None):
+        """A foreign event, e.g. a live message or a membership change."""
         with self.lock:
             ev = {"event_id": self._id("$e"), "type": etype, "sender": sender,
                   "content": content, "origin_server_ts": 0, "room_id": room}
+            if state_key is not None:
+                ev["state_key"] = state_key
             self.rooms[room]["events"].append(ev)
             return ev["event_id"]
+
+    def join(self, room, user):
+        self.rooms[room]["members"].add(user)
+        return self.inject(room, user, "m.room.member",
+                           {"membership": "join", "displayname": user[1:].split(":")[0]},
+                           state_key=user)
 
     def of(self, method, needle=""):
         return [r for r in self.requests if r["method"] == method and needle in r["path"]]
@@ -129,7 +148,12 @@ class FakeSynapse:
                 if path == "/_matrix/client/v3/createRoom" and method == "POST":
                     room = f"!{fake._id('r')}:{SERVER}"
                     fake.rooms[room] = {"create": body, "creator": user,
-                                        "members": {user}, "events": []}
+                                        "members": set(), "events": []}
+                    fake.inject(room, user, "m.room.create", {"creator": user}, state_key="")
+                    fake.join(room, user)
+                    for invitee in body.get("invite", []):
+                        fake.inject(room, user, "m.room.member", {"membership": "invite"},
+                                    state_key=invitee)
                     return self.reply(200, {"room_id": room})
                 if p[1:5] == ["_matrix", "client", "v3", "join"] and method == "POST":
                     room = p[5]
@@ -138,7 +162,7 @@ class FakeSynapse:
                     if user not in fake.rooms[room]["create"].get("invite", []) \
                             and user not in fake.rooms[room]["members"]:
                         return self.err(403, "M_FORBIDDEN")
-                    fake.rooms[room]["members"].add(user)
+                    fake.join(room, user)  # Synapse adds a new join event even when repeated
                     return self.reply(200, {"room_id": room})
                 if p[1:5] == ["_matrix", "client", "v3", "rooms"]:
                     room = p[5]
@@ -159,8 +183,14 @@ class FakeSynapse:
                         if fake.sends == fake.drop_send:
                             if fake.forget_on_drop:
                                 fake.txns.clear()
+                            if fake.on_drop:
+                                fake.on_drop()
                             return
                         return self.reply(200, {"event_id": fake.txns[key]})
+                    if len(p) == 7 and p[6] == "joined_members" and method == "GET":
+                        if user not in r["members"]:
+                            return self.err(403, "M_FORBIDDEN")
+                        return self.reply(200, {"joined": {u: {} for u in r["members"]}})
                     if len(p) == 7 and p[6] == "read_markers" and method == "POST":
                         fake.read_markers[(user, room)] = body
                         return self.reply(200, {})

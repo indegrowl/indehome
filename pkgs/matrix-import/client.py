@@ -57,7 +57,9 @@ class Client:
              ctype: str | None = None, ok404: bool = False, retry: bool = True,
              before_retry=None) -> dict:
         """retry=False: a 5xx or lost answer fails at once (429 still waits: it was refused).
-        before_retry() runs before each re-send; a non-None answer is returned instead."""
+        before_retry() runs before each re-send; a non-None answer is returned instead. If it
+        raises ServerError, that counts as one more failure: back off and look again (never
+        re-send without having looked)."""
         q = dict(query or {})
         if who is not None:
             q = {"user_id": self.user(who), **q}
@@ -71,6 +73,17 @@ class Client:
             headers["Content-Length"] = str(file.stat().st_size)
         failures = limited = 0
         while True:
+            if failures and before_retry is not None:
+                try:
+                    found = before_retry()
+                except ServerError:
+                    if failures >= self.retries:
+                        raise
+                    self.sleep(min(2 ** failures, MAX_BACKOFF))
+                    failures += 1
+                    continue
+                if found is not None:
+                    return found
             f = open(file, "rb") if file is not None else None
             try:
                 req = urllib.request.Request(url, data=f if f else (data if body is not None else None),
@@ -101,10 +114,6 @@ class Client:
                     f.close()
             self.sleep(min(2 ** failures, MAX_BACKOFF))
             failures += 1
-            if before_retry is not None:
-                found = before_retry()
-                if found is not None:
-                    return found
 
     @staticmethod
     def _payload(e: urllib.error.HTTPError) -> dict:
@@ -185,11 +194,18 @@ class Client:
             self._req("POST", f"/_matrix/client/v3/rooms/{_q(room)}/read_markers", who=who,
                       body={"m.fully_read": event, "m.read": event})
 
-    def last_event(self, room: str) -> dict | None:
-        """The room's newest event, as the owner sees it."""
-        chunk = self._req("GET", f"/_matrix/client/v3/rooms/{_q(room)}/messages", who="owner",
-                          query={"dir": "b", "limit": "1"}).get("chunk") or []
-        return chunk[0] if chunk else None
+    def joined(self, room: str) -> set[str]:
+        """The room's joined members, as the owner sees them."""
+        return set(self._req("GET", f"/_matrix/client/v3/rooms/{_q(room)}/joined_members",
+                             who="owner").get("joined", {}))
+
+    def back(self, room: str, from_token: str | None, limit: int, retry: bool = True) -> dict:
+        """One page of the room's timeline, newest first, as the owner sees it."""
+        q = {"dir": "b", "limit": str(limit)}
+        if from_token is not None:
+            q["from"] = from_token
+        return self._req("GET", f"/_matrix/client/v3/rooms/{_q(room)}/messages", who="owner",
+                         query=q, retry=retry)
 
     def messages(self, room: str, who: str, from_token: str | None) -> dict:
         q = {"dir": "f", "limit": str(self.page_size)}

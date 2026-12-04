@@ -36,7 +36,8 @@ def start(client: Client, state: State) -> str:
     if room is None:
         room = client.create_room()
         state.add_room(room)
-    client.join(room, "bhavana")
+    if client.user("bhavana") not in client.joined(room):
+        client.join(room, "bhavana")  # a repeated join would add a new membership event
     client.set_direct(room)
     client.mute(room)
     return room
@@ -98,20 +99,37 @@ def _month(ts_ms: int) -> str:
     return time.strftime("%Y-%m", time.gmtime(ts_ms / 1000))
 
 
-def _reconcile(client: Client, state: State, room: str) -> tuple[str, str, str] | None:
-    """Records the room's newest event if it is ours and not recorded yet.
+RECONCILE_SCAN = 500   # events to look back through for our newest event
+RECONCILE_PAGE = 50
 
-    Sends go one at a time, so only the newest event can have been stored by Synapse without
+
+def _reconcile(client: Client, state: State, room: str,
+               retry: bool = True) -> tuple[str, str, str] | None:
+    """Records our newest event in the room if it is not recorded yet.
+
+    Sends go one at a time, so only our newest event can have been stored by Synapse without
     its answer reaching us; an as_token request has no device, so Synapse remembers its
-    transaction IDs only in memory (lost on restart, cleared after ~30 minutes)."""
-    ev = client.last_event(room)
-    t = (ev or {}).get("content", {}).get(TAG)
-    if not isinstance(t, dict) or not t.get("id") or not t.get("part"):
-        return None
-    sid, part = str(t["id"]), str(t["part"])
-    if state.event(room, sid, part) is None:
-        state.record(room, sid, part, ev["event_id"])
-    return sid, part, ev["event_id"]
+    transaction IDs only in memory (lost on restart, cleared after ~30 minutes). Pages back
+    as the owner past untagged events (joins, live messages) to the first tagged one and stops
+    there: an older tagged event is never picked. Nothing tagged within RECONCILE_SCAN events
+    means nothing to reconcile."""
+    token, scanned = None, 0
+    while scanned < RECONCILE_SCAN:
+        page = client.back(room, token, min(RECONCILE_PAGE, RECONCILE_SCAN - scanned), retry=retry)
+        chunk = page.get("chunk") or []
+        for ev in chunk:
+            t = (ev.get("content") or {}).get(TAG)
+            if isinstance(t, dict) and t.get("id") and t.get("part"):
+                sid, part = str(t["id"]), str(t["part"])
+                if state.event(room, sid, part) is None:
+                    state.record(room, sid, part, ev["event_id"])
+                return sid, part, ev["event_id"]
+        scanned += len(chunk)
+        nxt = page.get("end")
+        if not chunk or nxt is None or nxt == token:
+            return None
+        token = nxt
+    return None
 
 
 def run(client: Client, state: State, room: str, messages: Iterable[Message], *, total: int,
@@ -134,7 +152,7 @@ def run(client: Client, state: State, room: str, messages: Iterable[Message], *,
 
     def send(who, etype, content, ts, sid, part):
         def before_retry():
-            found = _reconcile(client, state, room)
+            found = _reconcile(client, state, room, retry=False)  # the send's backoff governs
             return found[2] if found and found[:2] == (sid, part) else None
         ev = client.send(room, who, etype, content, ts, txn_id(room, sid, part),
                          before_retry=before_retry)
