@@ -19,29 +19,43 @@ let
       # Creates the image once. Runs before local-fs.target, so no default dependencies
       # (they would order it after sysinit.target: a cycle).
       systemd.services."${name}-image" = {
-        description = "Create the ${name} image if it does not exist";
-        unitConfig.DefaultDependencies = false;
+        description = "Create the ${name} image if it does not exist, and check it";
+        unitConfig = {
+          DefaultDependencies = false;
+          RequiresMountsFor = "/srv";
+        };
         after = [ "systemd-remount-fs.service" ];
         # The mount Requires= this unit: restarting it on a deploy would unmount the image under
         # running apps. It only matters at boot, so a changed script waits for the next boot.
         restartIfChanged = false;
-        path = [ pkgs.coreutils pkgs.e2fsprogs ];
+        path = [ pkgs.coreutils pkgs.e2fsprogs pkgs.util-linux ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
         };
         script = ''
-          [ -e ${image} ] && exit 0
-          # Built under another name and moved at the end, so a crash never leaves a half-made image.
-          rm -f ${image}.new
-          mkdir -p /srv
-          truncate -s ${size} ${image}.new
-          mkfs.ext4 -q -F -m 0 -L ${name} ${image}.new
-          # On disk before the rename, and the rename on disk before the mount: a power cut must
-          # never leave an image that exists but holds no filesystem.
-          sync ${image}.new
-          mv ${image}.new ${image}
-          sync /srv
+          if [ ! -e ${image} ]; then
+            # Built under another name and moved at the end, so a crash never leaves a half-made image.
+            rm -f ${image}.new
+            mkdir -p /srv
+            truncate -s ${size} ${image}.new
+            mkfs.ext4 -q -F -m 0 -L ${name} ${image}.new
+            # On disk before the rename, and the rename on disk before the mount: a power cut must
+            # never leave an image that exists but holds no filesystem.
+            sync ${image}.new
+            mv ${image}.new ${image}
+            sync /srv
+          fi
+          # Never check an image that is in use (attached to a loop device): only at boot, before the mount.
+          if [ -n "$(losetup -j ${image})" ]; then
+            echo "${image} is in use; not checking it"
+            exit 0
+          fi
+          # Preen: repairs what is safe to repair. 0 = clean, 1 = repaired; anything else fails this
+          # unit, so the image is not mounted and the error stays in the journal for a hand repair.
+          rc=0
+          e2fsck -p ${image} || rc=$?
+          [ "$rc" -le 1 ] || { echo "e2fsck -p ${image} exited $rc: not mounting it; repair by hand (e2fsck -f ${image})"; exit 1; }
         '';
       };
 
@@ -69,7 +83,7 @@ let
           RemainAfterExit = true;
         };
         script = ''
-          for d in ${lib.concatMapStringsSep " " (f: "${mountPoint}${f}") ([ "" ] ++ map (f: "/${f}") folders)}; do
+          for d in ${lib.concatStringsSep " " ([ mountPoint ] ++ map (f: "${mountPoint}/${f}") folders)}; do
             install -d -o root -g media -m 2775 "$d"
           done
         '';

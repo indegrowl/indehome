@@ -12,6 +12,7 @@ pkgs.testers.runNixOSTest {
     indehome.music.imageSize = "512M";
     virtualisation.diskSize = 4096;
     users.users.home.isNormalUser = true;
+    services.openssh.enable = true;
   };
   testScript = ''
     machine.wait_for_unit("media-layout.service")
@@ -68,5 +69,22 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("music-layout.service")
         machine.succeed("grep -qx keep /srv/media/tv/marker")
         machine.succeed("grep -qx keep /srv/music/library/marker")
+
+    with subtest("each image is checked with e2fsck before it is mounted"):
+        machine.succeed("journalctl -b -u media-image.service | grep -q 'media: clean'")
+        machine.succeed("journalctl -b -u music-image.service | grep -q 'music: clean'")
+
+    with subtest("a broken music image: boot finishes, media still mounts, nothing written under /srv/music"):
+        machine.succeed("systemctl stop srv-music.mount")
+        machine.succeed("dd if=/dev/urandom of=/srv/music.img bs=1M count=8 conv=notrunc,fsync")
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("multi-user.target")
+        machine.wait_for_unit("sshd.service")
+        machine.wait_for_unit("media-layout.service")
+        machine.succeed("grep -qx keep /srv/media/tv/marker")
+        machine.fail("mountpoint -q /srv/music")
+        machine.succeed("test -z \"$(ls -A /srv/music 2>/dev/null)\"")
+        machine.succeed("test -e /srv/music.img")
   '';
 }

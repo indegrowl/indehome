@@ -9,5 +9,8 @@ nix eval --raw "$c.systemd.units.\"srv-music.mount\".text" 2>/dev/null | grep -q
 chk indehome.music.imageSize '"100G"'
 chk systemd.services.media-image.restartIfChanged false
 chk systemd.services.music-image.restartIfChanged false
+for n in media music; do
+  nix eval --json "$c.systemd.services.$n-image.unitConfig.RequiresMountsFor" 2>/dev/null | grep -q '"/srv"' && echo "ok   $n-image needs /srv" || { echo "FAIL $n-image needs /srv"; r=1; }
+done
 chk services.restic.backups.drive.paths '["/home","/var/lib"]'
 exit $r
