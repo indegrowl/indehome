@@ -9,12 +9,15 @@ declared are left alone: nothing is ever deleted.
 Usage: arr-setup.py <declaration.json>   (top level keyed by app: {"prowlarr": {...}})
 Env:   ARR_SETUP_STATE  state file (default /var/lib/arr-setup/state.json), mode 600
        ARR_SETUP_WAIT   seconds to wait for the API to answer (default 120)
-Output: "changed: <what>" per change, "unchanged" when nothing changed. Exit non-zero on failure.
+Output: "changed: <what>" per change, "unchanged" when nothing changed. A proxy or indexer that
+fails is reported ("arr-setup: <what>: <error>") and the others are still applied; the exit
+status is then non-zero.
 
-Secrets are read from files and never printed. Prowlarr masks them on GET, so they cannot be
-compared with the server; their sha256 is kept in the state file and compared there. When
-anything about an indexer changes, all its secrets are sent again (Prowlarr needs the full
-payload). The login is written on every run and not reported as a change.
+Secrets are read from files and never printed: every secret read in the run is replaced by ***
+in error messages (Prowlarr's validation errors can echo a submitted value). Prowlarr masks
+them on GET, so they cannot be compared with the server; their sha256 is kept in the state file
+and compared there. When anything about an indexer changes, all its secrets are sent again
+(Prowlarr needs the full payload). The login is written on every run and not reported as a change.
 """
 import hashlib
 import json
@@ -29,10 +32,24 @@ class Fail(Exception):
     pass
 
 
+SECRETS = []  # every secret value read in this run, for redact()
+
+
 def read_secret(path):
     with open(path) as f:
         v = f.read()
-    return v[:-1] if v.endswith("\n") else v
+    v = v[:-1] if v.endswith("\n") else v
+    if v:
+        SECRETS.append(v)
+    return v
+
+
+def redact(text):
+    # Longest first, so a secret containing another is replaced whole; also as escaped in JSON.
+    for v in sorted(set(SECRETS), key=len, reverse=True):
+        for form in (v, json.dumps(v)[1:-1]):
+            text = text.replace(form, "***")
+    return text
 
 
 def sha256(value):
@@ -46,6 +63,12 @@ class State:
             with open(path) as f:
                 self.data = json.load(f)
         except FileNotFoundError:
+            self.data = {}
+        except ValueError:
+            # Corrupt (e.g. a crash mid-write elsewhere): start empty, so secrets are sent once more.
+            print("arr-setup: state file %s unreadable, starting empty" % path, file=sys.stderr)
+            self.data = {}
+        if not isinstance(self.data, dict):
             self.data = {}
 
     def save(self):
@@ -70,9 +93,15 @@ class Api:
             with urllib.request.urlopen(req, timeout=30) as r:
                 raw = r.read()
         except urllib.error.HTTPError as e:
-            # The response body (validation messages) is useful; request bodies, which may hold secrets, are not echoed.
-            raise Fail("%s %s -> HTTP %d: %s" % (method, path.split("?")[0], e.code,
-                                                  e.read()[:300].decode(errors="replace")))
+            # The response's validation messages are useful; request bodies, which may hold
+            # secrets, are not echoed, and neither is a message's attemptedValue (the value sent).
+            raw = e.read().decode(errors="replace")
+            try:
+                msg = "; ".join("%s: %s" % (v.get("propertyName", ""), v.get("errorMessage", ""))
+                                for v in json.loads(raw))
+            except (ValueError, TypeError, AttributeError):
+                msg = raw
+            raise Fail("%s %s -> HTTP %d: %s" % (method, path.split("?")[0], e.code, redact(msg)[:300]))
         return json.loads(raw) if raw else None
 
     def wait(self, seconds, name):
@@ -113,7 +142,10 @@ def set_fields(item, values, what):
 # finds the item and corrects it like any other drift.
 
 
-def setup_prowlarr(decl, state, report):
+ERRORS = (Fail, OSError, KeyError, ValueError)
+
+
+def setup_prowlarr(decl, state, report, failed):
     api = Api(decl["url"], read_secret(decl["apiKeyFile"]))
     api.wait(int(os.environ.get("ARR_SETUP_WAIT", "120")), "Prowlarr")
 
@@ -140,83 +172,95 @@ def setup_prowlarr(decl, state, report):
 
     for p in decl.get("proxies", []):
         what = "proxy " + p["name"]
-        wanted_tags = tag_ids(p.get("tags", []))
-        existing = {i["name"]: i for i in api.call("GET", "/api/v1/indexerproxy")}.get(p["name"])
-        if existing is None:
-            schema = [s for s in api.call("GET", "/api/v1/indexerproxy/schema")
-                      if s["implementation"] == p["implementation"]]
-            if not schema:
-                raise Fail("no indexer proxy schema for %s" % p["implementation"])
-            # Created untagged, then tagged by an update: see create_untested.
-            item = dict(schema[0], name=p["name"], tags=[])
-            set_fields(item, p.get("fields", {}), what)
-            item = api.call("POST", "/api/v1/indexerproxy?forceSave=true", item)
-            if wanted_tags:
-                set_fields(item, p.get("fields", {}), what)
-                item["tags"] = wanted_tags
-                api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % item["id"], item)
-            report("%s (created)" % what)
-        else:
-            changed = set_fields(existing, p.get("fields", {}), what)
-            if sorted(existing.get("tags", [])) != wanted_tags:
-                existing["tags"] = wanted_tags
-                changed = True
-            if changed:
-                api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % existing["id"], existing)
-                report("%s (updated)" % what)
+        try:
+            setup_proxy(api, p, what, tag_ids, report)
+        except ERRORS as e:
+            failed(what, e)
 
     indexers = decl.get("indexers", [])
     if not indexers:
         return
     current = {i["name"]: i for i in api.call("GET", "/api/v1/indexer")}
-    schemas = None
+    schemas = []  # fetched once, when the first indexer is created
     for d in indexers:
-        name = d["name"]
-        what = "indexer " + name
-        secrets = {f: read_secret(path) for f, path in d.get("secretFields", {}).items()}
-        hashes = {f: sha256(v) for f, v in secrets.items()}
-        keys = {f: "prowlarr/indexer/%s/%s" % (name, f) for f in secrets}
-        top = {"enable": d["enable"], "priority": d["priority"], "appProfileId": d["appProfileId"],
-               "redirect": d["redirect"], "tags": tag_ids(d.get("tags", []))}
-        item = current.get(name)
-        if item is None:
-            if schemas is None:
-                schemas = api.call("GET", "/api/v1/indexer/schema")
-            match = [s for s in schemas if s["implementation"] == d["implementation"]
-                     and (not d.get("definitionFile") or s.get("definitionName") == d["definitionFile"])]
-            if not match:
-                raise Fail("no indexer schema for %s %s" % (d["implementation"], d.get("definitionFile") or ""))
-            # Created disabled, then enabled by an update: see create_untested.
-            item = dict(match[0], name=name, **dict(top, enable=False))
+        what = "indexer " + d["name"]
+        try:
+            setup_indexer(api, d, what, current, schemas, tag_ids, state, report)
+        except ERRORS as e:
+            failed(what, e)
+
+
+def setup_proxy(api, p, what, tag_ids, report):
+    wanted_tags = tag_ids(p.get("tags", []))
+    existing = {i["name"]: i for i in api.call("GET", "/api/v1/indexerproxy")}.get(p["name"])
+    if existing is None:
+        schema = [s for s in api.call("GET", "/api/v1/indexerproxy/schema")
+                  if s["implementation"] == p["implementation"]]
+        if not schema:
+            raise Fail("no indexer proxy schema for %s" % p["implementation"])
+        # Created untagged, then tagged by an update: see create_untested.
+        item = dict(schema[0], name=p["name"], tags=[])
+        set_fields(item, p.get("fields", {}), what)
+        item = api.call("POST", "/api/v1/indexerproxy?forceSave=true", item)
+        if wanted_tags:
+            set_fields(item, p.get("fields", {}), what)
+            item["tags"] = wanted_tags
+            api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % item["id"], item)
+        report("%s (created)" % what)
+        return
+    changed = set_fields(existing, p.get("fields", {}), what)
+    if sorted(existing.get("tags", [])) != wanted_tags:
+        existing["tags"] = wanted_tags
+        changed = True
+    if changed:
+        api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % existing["id"], existing)
+        report("%s (updated)" % what)
+
+
+def setup_indexer(api, d, what, current, schemas, tag_ids, state, report):
+    name = d["name"]
+    secrets = {f: read_secret(path) for f, path in d.get("secretFields", {}).items()}
+    hashes = {f: sha256(v) for f, v in secrets.items()}
+    keys = {f: "prowlarr/indexer/%s/%s" % (name, f) for f in secrets}
+    top = {"enable": d["enable"], "priority": d["priority"], "appProfileId": d["appProfileId"],
+           "redirect": d["redirect"], "tags": tag_ids(d.get("tags", []))}
+    item = current.get(name)
+    if item is None:
+        if not schemas:
+            schemas.extend(api.call("GET", "/api/v1/indexer/schema"))
+        match = [s for s in schemas if s["implementation"] == d["implementation"]
+                 and (not d.get("definitionFile") or s.get("definitionName") == d["definitionFile"])]
+        if not match:
+            raise Fail("no indexer schema for %s %s" % (d["implementation"], d.get("definitionFile") or ""))
+        # Created disabled, then enabled by an update: see create_untested.
+        item = dict(match[0], name=name, **dict(top, enable=False))
+        set_fields(item, d.get("fields", {}), what)
+        set_fields(item, secrets, what)
+        item = api.call("POST", "/api/v1/indexer?forceSave=true", item)
+        if d["enable"]:
+            item.update(top)
             set_fields(item, d.get("fields", {}), what)
-            set_fields(item, secrets, what)
-            item = api.call("POST", "/api/v1/indexer?forceSave=true", item)
-            if d["enable"]:
-                item.update(top)
-                set_fields(item, d.get("fields", {}), what)
-                set_fields(item, secrets, what)  # the create's answer has them masked
-                api.call("PUT", "/api/v1/indexer/%s?forceSave=true" % item["id"], item)
-            report("%s (created)" % what)
-        else:
-            changed = set_fields(item, d.get("fields", {}), what)
-            for k, v in top.items():
-                if k == "tags":
-                    v_now = sorted(item.get("tags", []))
-                else:
-                    v_now = item.get(k)
-                if v_now != v:
-                    item[k] = v
-                    changed = True
-            if any(state.data.get(keys[f]) != hashes[f] for f in secrets):
-                changed = True
-            if not changed:
-                continue
-            set_fields(item, secrets, what)
+            set_fields(item, secrets, what)  # the create's answer has them masked
             api.call("PUT", "/api/v1/indexer/%s?forceSave=true" % item["id"], item)
-            report("%s (updated)" % what)
-        for f in secrets:
-            state.data[keys[f]] = hashes[f]
-        state.save()
+        report("%s (created)" % what)
+    else:
+        changed = set_fields(item, d.get("fields", {}), what)
+        for k, v in top.items():
+            v_now = sorted(item.get("tags", [])) if k == "tags" else item.get(k)
+            if v_now != v:
+                item[k] = v
+                changed = True
+        if any(state.data.get(keys[f]) != hashes[f] for f in secrets):
+            changed = True
+        if not changed:
+            return
+        set_fields(item, secrets, what)
+        api.call("PUT", "/api/v1/indexer/%s?forceSave=true" % item["id"], item)
+        report("%s (updated)" % what)
+    # Only after a successful write: a failed one is retried (secrets resent) next run.
+    for f in secrets:
+        state.data[keys[f]] = hashes[f]
+    state.save()
 
 
 APPS = {"prowlarr": setup_prowlarr}
@@ -226,23 +270,33 @@ def main(argv):
     if len(argv) != 2:
         print("usage: arr-setup.py <declaration.json>", file=sys.stderr)
         return 2
-    with open(argv[1]) as f:
-        decl = json.load(f)
-    state = State(os.environ.get("ARR_SETUP_STATE", "/var/lib/arr-setup/state.json"))
     changes = []
+    failures = []
 
     def report(what):
         changes.append(what)
         print("changed: " + what, flush=True)
 
+    def say(e):
+        return redact(str(e) if isinstance(e, Fail) else "%s: %s" % (type(e).__name__, e))
+
+    def failed(what, e):
+        failures.append(what)
+        print("arr-setup: %s: %s" % (what, say(e)), file=sys.stderr, flush=True)
+
     try:
+        with open(argv[1]) as f:
+            decl = json.load(f)
+        state = State(os.environ.get("ARR_SETUP_STATE", "/var/lib/arr-setup/state.json"))
         for app, app_decl in decl.items():
             if app not in APPS:
                 raise Fail("unknown app '%s'" % app)
-            APPS[app](app_decl, state, report)
-    except (Fail, OSError, KeyError, ValueError) as e:
-        print("arr-setup: %s" % e if isinstance(e, Fail) else "arr-setup: %s: %s" % (type(e).__name__, e),
-              file=sys.stderr)
+            APPS[app](app_decl, state, report, failed)
+    except ERRORS as e:
+        print("arr-setup: %s" % say(e), file=sys.stderr)
+        return 1
+    if failures:
+        print("arr-setup: failed: %s" % ", ".join(failures), file=sys.stderr)
         return 1
     if not changes:
         print("unchanged")

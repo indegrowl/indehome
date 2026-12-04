@@ -63,6 +63,7 @@ class Fake:
                      "username": "", "password": "", "passwordConfirmation": "", "port": 9696}
         self.fail = 0        # answer 503 this many more times
         self.garbage = 0     # answer 200 with a non-JSON body this many more times
+        self.reject = set()  # kinds ("host", "indexer", ...) whose writes get a 400 echoing the values sent
         self.next_id = 1
 
     def new_id(self):
@@ -118,6 +119,11 @@ class Fake:
                 p = path.split("/")  # '', api, v1, kind, [id|schema]
                 kind = p[3] if len(p) > 3 else ""
                 rest = p[4] if len(p) > 4 else None
+                if method in ("POST", "PUT") and (rest if kind == "config" else kind) in fake.reject:
+                    # As Prowlarr's validation errors: they carry the submitted value.
+                    sent = body.get("fields") or [{"name": k, "value": v} for k, v in body.items()]
+                    return self.reply(400, [{"propertyName": f["name"], "attemptedValue": f["value"],
+                                             "errorMessage": "rejected %s" % f["value"]} for f in sent])
                 if path == "/api/v1/system/status" and method == "GET":
                     return self.reply(200, {"version": "fake"})
                 if kind == "config" and rest == "host":
@@ -350,6 +356,48 @@ class ArrSetupTest(unittest.TestCase):
         r = self.run_script()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("nonsuchfield", r.stdout + r.stderr)
+
+    def test_failed_indexer_does_not_stop_the_others(self):
+        self.decl["prowlarr"]["indexers"][0]["fields"]["nonsuchfield"] = "x"  # RuTracker, the first
+        r = self.run_script()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("arr-setup: indexer RuTracker: ", r.stderr)
+        self.assertIn("nonsuchfield", r.stderr)
+        self.assertIn("changed: indexer 1337x (created)", r.stdout)
+        self.assertEqual([i["name"] for i in self.fake.indexers], ["1337x"])
+        # No hash kept for the failed one: its secrets go out when it is fixed.
+        with open(self.p("state.json")) as f:
+            self.assertNotIn("RuTracker", f.read())
+
+    def test_failed_proxy_does_not_stop_indexers(self):
+        self.decl["prowlarr"]["proxies"][0]["fields"]["nonsuchfield"] = "x"
+        r = self.run_script()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("arr-setup: proxy FlareSolverr: ", r.stderr)
+        self.assertEqual(len(self.fake.indexers), 2)
+
+    def test_echoed_secrets_redacted(self):
+        for kind in ("host", "indexer"):  # the login, and RuTracker's username/password
+            self.fake.reject = {kind}
+            r = self.run_script()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("password: rejected ***", r.stderr)  # the messages are shown ...
+            for s in SECRETS + [KEY]:                        # ... without the values read from files
+                self.assertNotIn(s, r.stdout + r.stderr)
+        self.assertIn("arr-setup: indexer RuTracker: ", r.stderr)
+        self.assertIn("username: rejected ***", r.stderr)
+
+    def test_corrupt_state_file(self):
+        self.run_ok()
+        self.write("state.json", "{not json")
+        start = len(self.fake.requests)
+        r = self.run_ok()
+        self.assertNotIn("Traceback", r.stderr)
+        ru = self.indexer("RuTracker")
+        self.assertEqual(self.writes(start), [  # secrets resent once, state rewritten
+            ("PUT", "/api/v1/config/host/1"),
+            ("PUT", "/api/v1/indexer/%d?forceSave=true" % ru["id"])])
+        self.assertIn("unchanged", self.run_ok().stdout)
 
     def test_no_secret_in_output(self):
         self.run_ok()

@@ -30,7 +30,7 @@ pkgs.testers.runNixOSTest {
   name = "prowlarr";
   node.specialArgs = { inherit inputs; };
   nodes = {
-    laptop = { lib, pkgs, ... }: {
+    laptop = { config, lib, pkgs, ... }: {
       imports = [ ../modules/secrets.nix ../modules/surfshark.nix ../modules/prowlarr.nix fixture.laptop ];
       virtualisation.memorySize = 3072;
       virtualisation.diskSize = 4096;
@@ -54,12 +54,20 @@ pkgs.testers.runNixOSTest {
       systemd.services.prowlarr.serviceConfig.ExecStartPre = [ copyDefs ];
 
       environment.systemPackages = [ pkgs.jq pkgs.sqlite ];
+
+      # A deploy that changes one declared field: YTS's apiurl.
+      specialisation.changed.configuration.indehome.arrSetup.declaration.prowlarr = lib.mkForce
+        (config.indehome.arrSetup.declaration.prowlarr // {
+          indexers = map (i: if i.name == "YTS" then lib.recursiveUpdate i { fields.apiurl = "yts.example"; } else i)
+            config.indehome.arrSetup.declaration.prowlarr.indexers;
+        });
     };
 
     inherit (fixture) vpn lan outside;
   };
   testScript = ''
     import json
+    import re
     from datetime import timedelta
 
     KEY = "0123456789abcdef0123456789abcdef"
@@ -72,6 +80,23 @@ pkgs.testers.runNixOSTest {
     def fields(item):
         return {f["name"]: f.get("value") for f in item["fields"]}
 
+    def setup_finished():
+        # Finished = the main process exited and the unit is active (RemainAfterExit) or failed;
+        # a unit that never ran also shows Result=success, hence the exit timestamp.
+        laptop.wait_until_succeeds("test \"$(systemctl show -p ExecMainExitTimestampMonotonic --value prowlarr-setup.service)\" != 0 && systemctl show -p ActiveState --value prowlarr-setup.service | grep -qxE 'active|failed'", timeout=timedelta(seconds=300))
+        laptop.succeed("systemctl show -p Result --value prowlarr-setup.service | grep -qx success")
+
+    def last_run():
+        # The output of the setup's latest run only.
+        inv = laptop.succeed("systemctl show -p InvocationID --value prowlarr-setup.service").strip()
+        return laptop.succeed(f"journalctl -o cat _SYSTEMD_INVOCATION_ID={inv}")
+
+    def rerun_unchanged():
+        laptop.succeed("systemctl restart prowlarr-setup.service")
+        setup_finished()
+        out = last_run()
+        assert "unchanged" in out and "changed:" not in out, out
+
     start_all()
     vpn.wait_for_unit("nginx.service")
     vpn.wait_for_unit("dnsmasq.service")
@@ -83,9 +108,7 @@ pkgs.testers.runNixOSTest {
             laptop.succeed(f"ip netns pids surf | grep -qx $(systemctl show -p MainPID --value {s}.service)")
 
     with subtest("setup ran and applied the declaration"):
-        # A unit that never ran also shows Result=success: wait for a finished run first.
-        laptop.wait_until_succeeds("test \"$(systemctl show -p ExecMainExitTimestampMonotonic --value prowlarr-setup.service)\" != 0 && systemctl show -p ActiveState --value prowlarr-setup.service | grep -qxE 'inactive|failed'", timeout=timedelta(seconds=300))
-        laptop.succeed("systemctl show -p Result --value prowlarr-setup.service | grep -qx success")
+        setup_finished()
         print(laptop.succeed("journalctl -b -u prowlarr-setup.service --no-pager"))
         tags = {t["label"]: t["id"] for t in get("/tag")}
         fl = tags["flaresolverr"]
@@ -127,8 +150,7 @@ pkgs.testers.runNixOSTest {
         assert (f["host"], f["requestTimeout"]) == ("http://127.0.0.1:8191/", 60), f
 
     with subtest("second run changes nothing"):
-        laptop.succeed("systemctl restart prowlarr-setup.service")
-        laptop.succeed("journalctl -u prowlarr-setup.service --since -1min | grep -q unchanged")
+        rerun_unchanged()
 
     with subtest("a hand-added indexer survives"):
         # Disabled: Prowlarr tests an enabled indexer on create, and the VM has no internet.
@@ -138,9 +160,31 @@ pkgs.testers.runNixOSTest {
             f" | curl -sf --max-time 30 -H 'X-Api-Key: {KEY}' -H 'Content-Type: application/json' -X POST --data-binary @- '{API}/indexer?forceSave=true'"
         )
         assert "Manual" in [i["name"] for i in get("/indexer")]
-        laptop.succeed("systemctl restart prowlarr-setup.service")
+        rerun_unchanged()
         assert "Manual" in [i["name"] for i in get("/indexer")]
         assert len(get("/indexer")) == 7
+
+    def yts_apiurl():
+        return fields(next(i for i in get("/indexer") if i["name"] == "YTS"))["apiurl"]
+
+    def switch(system):
+        # Status 2 only because sops' activation snippets fail: the VM has no secrets.yml.
+        rc, out = laptop.execute(f"{system}/bin/switch-to-configuration test 2>&1")
+        failed = re.findall(r"Activation script snippet '([^']+)' failed", out)
+        assert rc == 0 or (rc == 2 and set(failed) <= {"setupSecrets", "setupSecretsForUsers"}), (rc, out)
+
+    with subtest("a deploy that changes the declaration re-runs the setup"):
+        switch("/run/current-system/specialisation/changed")
+        setup_finished()
+        out = last_run()
+        assert "changed: indexer YTS (updated)" in out and out.count("changed:") == 1, out
+        assert yts_apiurl() == "yts.example"
+        # And back to the declared value.
+        switch("/run/booted-system")
+        setup_finished()
+        out = last_run()
+        assert "changed: indexer YTS (updated)" in out and out.count("changed:") == 1, out
+        assert yts_apiurl() == "movies-api.accel.li"
 
     with subtest("login: admin works, wrong password refused"):
         lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:9696/ping", timeout=timedelta(seconds=60))
@@ -176,6 +220,9 @@ pkgs.testers.runNixOSTest {
         lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:9696/ping", timeout=timedelta(seconds=120))
         laptop.wait_for_unit("flaresolverr.service")
         laptop.wait_until_succeeds(f"journalctl -u prowlarr-setup.service --since @{since} | grep -q unchanged", timeout=timedelta(seconds=180))
+        setup_finished()
+        out = last_run()
+        assert "unchanged" in out and "changed:" not in out, out
         laptop.wait_until_succeeds("ip netns exec surf curl -sf --max-time 5 http://127.0.0.1:8191/ | grep -q FlareSolverr", timeout=timedelta(seconds=60))
 
     with subtest("no secret in the journal"):

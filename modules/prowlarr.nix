@@ -191,20 +191,35 @@ in
       partOf = [ "prowlarr.service" ];
       wantedBy = [ "prowlarr.service" ];
       vpnConfinement = { enable = true; vpnNamespace = "surf"; };
+      # A deploy that changes the declaration (or arr-setup.py) re-runs it: switch-to-configuration
+      # restarts only active units, hence RemainAfterExit.
       restartTriggers = [ declaration ];
-      unitConfig.StartLimitIntervalSec = 0;
+      # Prowlarr slow to answer, or a call failing: tried again every 30 s, for about 10 min
+      # (20 starts an hour); then the unit stays failed and shows in `systemctl --failed`.
+      unitConfig = { StartLimitIntervalSec = "1h"; StartLimitBurst = 20; };
       serviceConfig = {
         Type = "oneshot";
-        # Prowlarr slow to answer, or a call failing: try again, without a start limit (as surf).
+        RemainAfterExit = true;
         Restart = "on-failure";
         RestartSec = 30;
         ExecStart = "${pkgs.python3}/bin/python3 ${../pkgs/arr-setup.py} ${declaration}";
         StateDirectory = "arr-setup";
         StateDirectoryMode = "0700";
+        # Root only to read /run/secrets (root-owned, 0400), with no capabilities: inside surf,
+        # CAP_NET_ADMIN could otherwise change the namespace's kill switch.
+        CapabilityBoundingSet = "";
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
+        PrivateDevices = true;
         NoNewPrivileges = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+        SystemCallFilter = "@system-service";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
       };
     };
 

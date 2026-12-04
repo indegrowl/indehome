@@ -41,10 +41,18 @@ chk systemd.services.prowlarr-setup.serviceConfig.Type '"oneshot"'
 has systemd.services.prowlarr-setup.after prowlarr.service
 has systemd.services.prowlarr-setup.partOf prowlarr.service
 has systemd.services.prowlarr-setup.wantedBy prowlarr.service
-# Not failed for good when Prowlarr is slow or a call fails: retried every 30 s, no start limit.
+# Retried every 30 s when Prowlarr is slow or a call fails, but bounded: a lasting failure ends
+# up in `systemctl --failed`.
 chk systemd.services.prowlarr-setup.serviceConfig.Restart '"on-failure"'
 chk systemd.services.prowlarr-setup.serviceConfig.RestartSec 30
-chk systemd.services.prowlarr-setup.unitConfig.StartLimitIntervalSec 0
+chk systemd.services.prowlarr-setup.unitConfig.StartLimitIntervalSec '"1h"'
+chk systemd.services.prowlarr-setup.unitConfig.StartLimitBurst 20
+# Active after a run, so a deploy that changes the declaration restarts it (restartTriggers).
+chk systemd.services.prowlarr-setup.serviceConfig.RemainAfterExit true
+has systemd.services.prowlarr-setup.restartTriggers arr-setup.json
+chk systemd.services.prowlarr-setup.serviceConfig.CapabilityBoundingSet '""'
+chk systemd.services.prowlarr-setup.serviceConfig.RestrictAddressFamilies '["AF_INET","AF_INET6","AF_UNIX"]'
+chk systemd.services.prowlarr-setup.serviceConfig.SystemCallFilter '"@system-service"'
 chk systemd.services.prowlarr-setup.serviceConfig.StateDirectory '"arr-setup"'
 chk systemd.services.prowlarr-setup.serviceConfig.StateDirectoryMode '"0700"'
 chk systemd.services.prowlarr-setup.serviceConfig.ProtectSystem '"strict"'
