@@ -1,8 +1,14 @@
 # Nightly backup of repo checkout (/var/lib/comin), config/state (/var/lib) and data
 # (/home, including /home/home/data) to Google Drive, through the owner's own Google Cloud OAuth
 # client with full Drive access (owner's choice). Media (/srv/media) is not backed up.
-{ config, pkgs, ... }:
+# Postgres's live files can't be copied safely while it runs, so /var/lib/postgresql is excluded
+# and the databases in indehome.postgres.dumpDatabases are dumped to /var/lib/db-dumps first
+# (a failed dump fails the backup, see pkgs/db-dump.sh).
+{ config, lib, pkgs, ... }:
 let
+  dumpDbs = config.indehome.postgres.dumpDatabases;
+  pgBin = "${config.services.postgresql.package}/bin";
+  dbDump = pkgs.writeShellScript "db-dump" (builtins.readFile ../pkgs/db-dump.sh);
   s = config.sops.secrets;
   repository = "rclone:gdrive:indehome-backup";
 in
@@ -22,7 +28,11 @@ in
     passwordFile = s.restic_password.path;
     rcloneConfigFile = config.sops.templates."rclone.conf".path;
     paths = [ "/home" "/var/lib" ];
+    backupPrepareCommand = lib.mkIf (dumpDbs != [ ]) ''
+      PG_DUMP="${pkgs.util-linux}/bin/runuser -u postgres -- ${pgBin}/pg_dump" ${dbDump} /var/lib/db-dumps ${lib.escapeShellArgs dumpDbs}
+    '';
     exclude = [
+      "/var/lib/postgresql"
       "/home/*/.cache"
       "/var/lib/systemd/coredump"
       "/var/lib/docker"
