@@ -15,6 +15,11 @@
 # Synapse must never run without the runtime file: it gets it with -c, and a missing file stops
 # it from starting.
 #
+# Synapse's settings are in modules/matrix-synapse-common.nix, shared with the import's build VM
+# (modules/matrix-build.nix). For the import, root also gets `mas-admin <mas-cli args>` and
+# `matrix-move snapshot | apply BUILD_DIR | rollback` (pkgs/matrix-move.sh). The laptop never
+# loads the import's appservice.
+#
 # Power cut: the router goes off, so the tunnel is down and nobody reaches the server; phones
 # queue their messages and send them once it is back. The laptop itself runs on battery until
 # the clean shutdown at 10% (modules/laptop-server.nix); Postgres and Synapse stop cleanly then.

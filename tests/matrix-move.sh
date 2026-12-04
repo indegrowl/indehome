@@ -20,7 +20,7 @@ stub pv 'f=""; for a; do f=$a; done; if [ -f "$f" ]; then cat "$f"; else cat; fi
 stub pg_restore 'case " $* " in *" --list "*) exit 0 ;; esac; echo "pg_restore-stdin $(cat)" >> "$LOG"; [ "${FAIL_RESTORE:-0}" = 1 ] && exit 1; exit 0'
 stub dropdb
 stub createdb
-stub rsync
+stub rsync 'echo RSYNC-PROGRESS'
 stub chown
 stub id 'echo 0'
 export PATH="$W/bin:$PATH"
@@ -71,6 +71,7 @@ check apply_restores_build '[ $rc -eq 0 ] && grep -qx "pg_restore-stdin BUILD-DU
   && [ $(at "dropdb") -lt $(at "createdb -O matrix-synapse matrix-synapse") ] \
   && [ $(at "rsync") -gt $(at "pg_restore-stdin") ] && [ $(at "chown -R matrix-synapse:matrix-synapse") -gt $(at "rsync") ] \
   && [ $(at "systemctl start matrix-synapse") -gt $(at "chown -R") ]'
+check progress_goes_to_stderr '! grep -q RSYNC-PROGRESS <<<"$(bash "$SCRIPT" apply "$T/build" 2>/dev/null)"'
 rs=$(grep '^rsync' $LOG)
 check apply_never_deletes_media 'grep -q -- "--ignore-existing" <<<"$rs" && ! grep -q -- "--delete" <<<"$rs" \
   && grep -qF -- "$T/build/media_store/ $T/synapse/media_store/" <<<"$rs"'

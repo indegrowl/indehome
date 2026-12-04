@@ -63,7 +63,7 @@ apply() {
   restore "$build/build.dump" || die "restore failed; run 'matrix-move rollback'"
   log "adding the build's media files (existing files are never replaced or deleted)"
   install -d "$MEDIA"
-  rsync -a --ignore-existing --info=progress2 "$build/media_store/" "$MEDIA/" \
+  rsync -a --ignore-existing --info=progress2 "$build/media_store/" "$MEDIA/" >&2 \
     || die "media copy failed; Synapse stays stopped. Re-run apply, or run 'matrix-move rollback'"
   chown -R matrix-synapse:matrix-synapse "$MEDIA"
   log "starting Synapse"

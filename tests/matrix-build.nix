@@ -1,0 +1,304 @@
+# VM test: the Matrix import's build-and-move path, with plain curl posts in place of the importer.
+# `laptop` runs phase 1's Postgres, Synapse and MAS (the repo's modules, test runtime files for the
+# stand-in server name matrix.home.test) plus matrix-move and mas-admin. `build` is the desktop's
+# build VM (modules/matrix-build.nix: MAS off, the import appservice, fast Postgres) with /work a
+# plain directory. Files go between them through the test driver's shared directory (/tmp/shared
+# in every machine), as the owner copies them over the LAN.
+# It settles: an appservice posts as both users at given times in a MAS-off Synapse; that
+# database then works under MAS on the laptop; move and rollback behave.
+{ pkgs, inputs }:
+let
+  server = "matrix.home.test";
+  masSecret = "test-mas-shared-secret";
+  passwords = {
+    indegrowl = "indegrowl-first-password";
+    lunastixx = "lunastixx-first-password";
+  };
+  asToken = "test-as-token-0123456789abcdef";
+  hsToken = "test-hs-token-0123456789abcdef";
+
+  signingKey = pkgs.runCommand "mas-test-signing-key" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    openssl genrsa -out $out 2048
+  '';
+
+  # The laptop's runtime files: the same keys as the sops templates in modules/matrix.nix.
+  synapseRuntime = pkgs.writeText "synapse-runtime.yaml" ''
+    server_name: "${server}"
+    public_baseurl: "https://${server}/"
+    matrix_authentication_service:
+      enabled: true
+      endpoint: "http://127.0.0.1:8090/"
+      secret: "${masSecret}"
+  '';
+  masRuntime = pkgs.writeText "mas-runtime.yaml" ''
+    http:
+      public_base: "https://account.${server}/"
+    matrix:
+      homeserver: "${server}"
+      secret: "${masSecret}"
+    secrets:
+      encryption: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  '';
+
+  # The build's work-folder files, as scripts/matrix-build.sh prepare writes them.
+  buildRuntime = pkgs.writeText "build-synapse-runtime.yaml" ''
+    server_name: "${server}"
+    public_baseurl: "https://${server}/"
+    signing_key_path: "/work/signing.key"
+    app_service_config_files: ["/work/registration.yaml"]
+    media_store_path: "/work/media_store"
+  '';
+  registration = pkgs.writeText "registration.yaml" ''
+    id: matrix-import
+    url: null
+    as_token: "${asToken}"
+    hs_token: "${hsToken}"
+    sender_localpart: matrix-import
+    rate_limited: false
+    namespaces:
+      users:
+        - exclusive: false
+          regex: "^@(indegrowl|lunastixx):.*$"
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "matrix-build";
+  node.specialArgs = { inherit inputs; };
+  nodes = {
+    laptop = { lib, pkgs, ... }: {
+      imports = [ ../modules/secrets.nix ../modules/postgres.nix ../modules/matrix.nix ];
+      users.users.home.isNormalUser = true; # secrets.nix sets its password file; base.nix (not imported) declares it
+      virtualisation.vlans = [ 1 ];
+      networking.nftables.enable = true;
+      networking.firewall.enable = true;
+      virtualisation.memorySize = 2048;
+
+      indehome.matrix = {
+        synapseRuntimeConfig = "/etc/matrix-test/synapse-runtime.yaml";
+        masRuntimeConfig = "/etc/matrix-test/mas-runtime.yaml";
+        masSigningKeyFile = "/etc/matrix-test/mas-signing-key";
+        accounts = lib.mapAttrs (user: _: "/etc/matrix-test/password-${user}") passwords;
+      };
+      environment.etc = {
+        "matrix-test/synapse-runtime.yaml" = { source = synapseRuntime; mode = "0400"; user = "matrix-synapse"; };
+        "matrix-test/mas-runtime.yaml" = { source = masRuntime; mode = "0400"; };
+        "matrix-test/mas-signing-key" = { source = signingKey; mode = "0400"; };
+      } // lib.mapAttrs' (user: pw: lib.nameValuePair "matrix-test/password-${user}" { text = pw; mode = "0400"; }) passwords;
+      environment.systemPackages = [ pkgs.curl ]; # mas-admin and matrix-move come from modules/matrix.nix
+    };
+
+    build = { lib, ... }: {
+      imports = [ ../modules/matrix-build.nix ];
+      indehome.matrixBuild.share = false;
+      virtualisation.vlans = [ 1 ];
+      # Smaller than the real VM: the test posts a handful of events.
+      virtualisation.memorySize = lib.mkForce 2048;
+      virtualisation.cores = lib.mkForce 2;
+      virtualisation.diskSize = lib.mkForce 4096;
+    };
+  };
+
+  testScript = ''
+    import json
+    import shlex
+    from datetime import timedelta
+    from urllib.parse import quote
+
+    server = "${server}"
+    pw = json.loads('${builtins.toJSON passwords}')
+    AS = "${asToken}"
+    ind = f"@indegrowl:{server}"
+    lun = f"@lunastixx:{server}"
+    TS = 1660494986000
+    HS = "http://127.0.0.1:8008"
+    PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    def req(node, method, url, body=None, token=None, upload=None):
+        """Request `url` on `node`; return (status, parsed or raw body). The raw body stays in /tmp/body."""
+        cmd = f"curl -sS --max-time 30 -o /tmp/body -w '%{{http_code}}' -X {method} {shlex.quote(url)}"
+        if body is not None:
+            cmd += f" -H 'Content-Type: application/json' -d {shlex.quote(json.dumps(body))}"
+        if upload is not None:
+            cmd += f" -H 'Content-Type: image/png' --data-binary @{upload}"
+        if token is not None:
+            cmd += f" -H 'Authorization: Bearer {token}'"
+        code = int(node.succeed(cmd).strip())
+        raw = node.succeed("cat /tmp/body")
+        try:
+            return code, json.loads(raw)
+        except ValueError:
+            return code, raw
+
+    def ok(node, method, url, body=None, token=None, upload=None):
+        code, out = req(node, method, url, body, token, upload)
+        assert code == 200, f"{method} {url}: {code} {out}"
+        return out
+
+    def q(s):
+        return quote(s, safe="")
+
+    def as_url(path, user, ts=None):
+        """A client-API URL on build as the appservice, posting as `user` (at `ts`)."""
+        sep = "&" if "?" in path else "?"
+        url = f"{HS}{path}{sep}user_id={q(user)}"
+        return url + (f"&ts={ts}" if ts is not None else "")
+
+    def token(user):
+        """Log in on the laptop through MAS (its compatibility login), as clients do via Caddy."""
+        body = ok(laptop, "POST", "http://127.0.0.1:8090/_matrix/client/v3/login", {
+            "type": "m.login.password",
+            "identifier": {"type": "m.id.user", "user": user},
+            "password": pw[user],
+        })
+        tok = body["access_token"]
+        me = ok(laptop, "GET", f"{HS}/_matrix/client/v3/account/whoami", token=tok)
+        assert me["user_id"] == f"@{user}:{server}", me
+        return tok
+
+    def events(tok, room):
+        out = ok(laptop, "GET", f"{HS}/_matrix/client/v3/rooms/{q(room)}/messages?dir=b&limit=100", token=tok)
+        return out["chunk"]
+
+    def joined(tok):
+        return ok(laptop, "GET", f"{HS}/_matrix/client/v3/joined_rooms", token=tok)["joined_rooms"]
+
+    def laptop_up():
+        laptop.wait_for_unit("matrix-synapse.service")
+        laptop.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
+        laptop.wait_until_succeeds("curl -fsS http://127.0.0.1:8091/health", timeout=timedelta(seconds=60))
+
+    def synapse_store_path(node):
+        return node.succeed("systemctl show -p ExecStart --value matrix-synapse.service | grep -o '/nix/store/[a-z0-9]*-matrix-synapse-[0-9.]*' | head -1").strip()
+
+    start_all()
+
+    with subtest("laptop_up"):
+        for unit in ["postgresql.service", "matrix-synapse.service", "matrix-authentication-service.service"]:
+            laptop.wait_for_unit(unit, timeout=timedelta(seconds=180))
+        laptop_up()
+        laptop.succeed("systemctl start matrix-accounts.service")
+        laptop.succeed("test \"$(systemctl show -p Result --value matrix-accounts.service)\" = success")
+
+    with subtest("snapshot_from_laptop"):
+        tok_i = token("indegrowl")
+        snap_room = ok(laptop, "POST", f"{HS}/_matrix/client/v3/createRoom", {"preset": "private_chat"}, tok_i)["room_id"]
+        ok(laptop, "PUT", f"{HS}/_matrix/client/v3/rooms/{q(snap_room)}/send/m.room.message/s1",
+           {"msgtype": "m.text", "body": "before the snapshot"}, tok_i)
+        laptop.succeed("matrix-move snapshot 2>/tmp/move.log")
+        print(laptop.succeed("cat /tmp/move.log"))
+        laptop.fail("systemctl is-active matrix-synapse.service")
+        laptop.succeed("systemctl is-active matrix-authentication-service.service")  # MAS untouched
+        laptop.succeed("test -s /var/lib/matrix-move/snapshot.dump -a -s /var/lib/matrix-move/signing.key -a -e /var/lib/matrix-move/media.list")
+        laptop.succeed("test \"$(stat -c %a /var/lib/matrix-move)\" = 700")
+        laptop.succeed("cmp /var/lib/matrix-move/signing.key /var/lib/matrix-synapse/homeserver.signing.key")
+        # To the desktop (here: the driver's shared directory).
+        laptop.succeed("mkdir -p /tmp/shared/snap && cp /var/lib/matrix-move/snapshot.dump /var/lib/matrix-move/signing.key /tmp/shared/snap/")
+
+    with subtest("build_from_snapshot"):
+        build.wait_for_unit("multi-user.target")
+        # Without its work files the build Synapse refused to start at boot.
+        build.fail("systemctl is-active matrix-synapse.service")
+        build.wait_for_unit("postgresql.service")
+        build.wait_until_succeeds("runuser -u postgres -- psql -lqt | cut -d'|' -f1 | grep -qw matrix-synapse")
+        build.succeed(
+            "runuser -u postgres -- dropdb matrix-synapse",
+            "runuser -u postgres -- createdb -O matrix-synapse matrix-synapse",
+            "runuser -u postgres -- pg_restore --exit-on-error -d matrix-synapse < /tmp/shared/snap/snapshot.dump",
+            "install -m 0600 -o matrix-synapse -g matrix-synapse /tmp/shared/snap/signing.key /work/signing.key",
+            "install -m 0400 -o matrix-synapse -g matrix-synapse ${buildRuntime} /work/synapse-runtime.yaml",
+            "install -m 0400 -o matrix-synapse -g matrix-synapse ${registration} /work/registration.yaml",
+        )
+        build.succeed("systemctl reset-failed matrix-synapse.service; systemctl start matrix-synapse.service")
+        build.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
+        # The laptop's Synapse, signing with the laptop's key, with no MAS.
+        assert synapse_store_path(build) == synapse_store_path(laptop) != "", "different Synapse builds"
+        build.succeed("cmp /work/signing.key /tmp/shared/snap/signing.key")
+        build.succeed("journalctl -u matrix-synapse.service | grep -q 'Server hostname: ${server}'")
+        build.fail("ss -ltn | grep -q ':8090 '")
+
+        room = ok(build, "POST", as_url("/_matrix/client/v3/createRoom", ind), {
+            "preset": "trusted_private_chat",
+            "is_direct": True,
+            "invite": [lun],
+            "initial_state": [{"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "shared"}}],
+        }, AS)["room_id"]
+        ok(build, "POST", as_url(f"/_matrix/client/v3/join/{q(room)}", lun), {}, AS)
+        send = as_url(f"/_matrix/client/v3/rooms/{q(room)}/send/m.room.message/txn-1", lun, TS)
+        ev1 = ok(build, "PUT", send, {"msgtype": "m.text", "body": "built message"}, AS)["event_id"]
+        again = ok(build, "PUT", send, {"msgtype": "m.text", "body": "built message"}, AS)["event_id"]
+        assert again == ev1, f"txn retried: {again} != {ev1}"
+
+        build.succeed(f"echo {PNG} | base64 -d > /tmp/pic.png")
+        pic_sha = build.succeed("sha256sum < /tmp/pic.png").split()[0]
+        mxc = ok(build, "POST", as_url("/_matrix/media/v3/upload?filename=pic.png", lun), token=AS, upload="/tmp/pic.png")["content_uri"]
+        assert mxc.startswith(f"mxc://{server}/"), mxc
+        ok(build, "PUT", as_url(f"/_matrix/client/v3/rooms/{q(room)}/send/m.room.message/txn-2", lun, TS + 1000),
+           {"msgtype": "m.image", "body": "pic.png", "url": mxc, "info": {"mimetype": "image/png", "size": 70}}, AS)
+
+        for me, other in [(ind, lun), (lun, ind)]:
+            ok(build, "PUT", as_url(f"/_matrix/client/v3/user/{q(me)}/account_data/m.direct", me), {other: [room]}, AS)
+            rule = as_url(f"/_matrix/client/v3/pushrules/global/room/{q(room)}", me)
+            ok(build, "PUT", rule, {"actions": []}, AS)
+            assert ok(build, "GET", rule, token=AS)["actions"] == [], "the room is not muted"
+            ok(build, "DELETE", rule, token=AS)
+            code, _ = req(build, "GET", rule, token=AS)
+            assert code == 404, f"the mute rule is still there: {code}"
+
+        # The build's dump and media store, back to the laptop (scripts/matrix-build.sh dump).
+        build.succeed("systemctl stop matrix-synapse.service")
+        build.succeed(
+            "mkdir -p /tmp/shared/build",
+            "runuser -u postgres -- pg_dump -Fc matrix-synapse > /tmp/shared/build/build.dump",
+            "cp -r /work/media_store /tmp/shared/build/",  # (-r: the shared dir cannot take ownership)
+        )
+        build.succeed("find /tmp/shared/build/media_store -type f | grep -q .")
+
+    with subtest("moved_db_works_with_mas"):
+        laptop.succeed("find /var/lib/matrix-synapse/media_store -type f 2>/dev/null | sort > /tmp/media-before")
+        laptop.succeed("matrix-move apply /tmp/shared/build 2>/tmp/move.log")
+        print(laptop.succeed("cat /tmp/move.log"))
+        laptop.succeed("grep -q '%' /tmp/move.log && grep -q 'to-chk=' /tmp/move.log")  # pv and rsync progress, on stderr
+        laptop.succeed("test -z \"$(find /var/lib/matrix-synapse/media_store ! -user matrix-synapse)\"")
+        laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort | comm -23 /tmp/media-before - | wc -l | grep -qx 0")  # nothing deleted
+        laptop_up()
+        tok_i = token("indegrowl")
+        tok_l = token("lunastixx")
+        n = laptop.succeed("runuser -u postgres -- psql -tA -d matrix-authentication-service -c 'SELECT count(*) FROM compat_sessions'").strip()
+        assert int(n) >= 3, f"compat sessions in MAS: {n}"
+        for tok, me, other in [(tok_i, ind, lun), (tok_l, lun, ind)]:
+            assert room in joined(tok), f"{me} is not in the built room"
+            direct = ok(laptop, "GET", f"{HS}/_matrix/client/v3/user/{q(me)}/account_data/m.direct", token=tok)
+            assert room in direct.get(other, []), f"{me}'s m.direct: {direct}"
+        chunk = events(tok_i, room)
+        msgs = [e for e in chunk if e["type"] == "m.room.message"]
+        text = [e for e in msgs if e["content"].get("body") == "built message"]
+        assert len(text) == 1, f"built message: {text}"
+        assert text[0]["sender"] == lun and text[0]["origin_server_ts"] == TS, text[0]
+        img = [e for e in msgs if e["content"].get("msgtype") == "m.image"]
+        assert len(img) == 1 and img[0]["sender"] == lun and img[0]["origin_server_ts"] == TS + 1000, img
+        media_id = img[0]["content"]["url"].split("/")[-1]
+        code, _ = req(laptop, "GET", f"{HS}/_matrix/client/v1/media/download/{server}/{media_id}", token=tok_l)
+        assert code == 200, f"download: {code}"
+        assert laptop.succeed("sha256sum < /tmp/body").split()[0] == pic_sha, "the image changed"
+        state = ok(laptop, "GET", f"{HS}/_matrix/client/v3/rooms/{q(room)}/state", token=tok_i)
+        assert not [e for e in state if e["type"] == "m.room.encryption"], "the built room is encrypted"
+        ok(laptop, "PUT", f"{HS}/_matrix/client/v3/rooms/{q(room)}/send/m.room.message/after-move",
+           {"msgtype": "m.text", "body": "after the move"}, tok_i)
+        assert "after the move" in [e["content"].get("body") for e in events(tok_l, room)]
+        assert snap_room in joined(tok_i)
+        assert "before the snapshot" in [e["content"].get("body") for e in events(tok_i, snap_room)]
+        media_after_move = laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort")
+
+    with subtest("rollback_restores_snapshot"):
+        laptop.succeed("matrix-move rollback 2>/tmp/move.log")
+        print(laptop.succeed("cat /tmp/move.log"))
+        laptop_up()
+        tok_i = token("indegrowl")
+        rooms = joined(tok_i)
+        assert room not in rooms, "the built room survived the rollback"
+        assert snap_room in rooms, "the snapshot room is gone"
+        assert "before the snapshot" in [e["content"].get("body") for e in events(tok_i, snap_room)]
+        # The build's media stays on disk (unreferenced), never deleted.
+        assert laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort") == media_after_move, "media changed"
+  '';
+}
