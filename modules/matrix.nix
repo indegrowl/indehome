@@ -42,7 +42,7 @@ let
     set -eu
     ${lib.getExe' pkgs.gettext "envsubst"} '$CREDENTIALS_DIRECTORY' < ${masStoreConfig} > "$RUNTIME_DIRECTORY/config.yaml"
     i=0
-    until ${lib.getExe pkgs.curl} -fsS -o /dev/null http://127.0.0.1:8091/health; do
+    until ${lib.getExe pkgs.curl} -fsS --max-time 5 -o /dev/null http://127.0.0.1:8091/health; do
       i=$((i + 1))
       [ "$i" -lt 60 ] || { echo "matrix-accounts: MAS not healthy after 60 s" >&2; exit 1; }
       sleep 1
