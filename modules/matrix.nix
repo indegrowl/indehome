@@ -23,7 +23,8 @@ let
   s = config.sops.secrets;
 
   # MAS's store config, generated exactly as nixpkgs' module does (it doesn't expose the path):
-  # the same name and content give the same store path, which tests/matrix-options.sh checks.
+  # the same name and content give the same store path. If a nixpkgs bump changes how the module
+  # builds it, tests/matrix-options.sh fails ("matrix-accounts uses MAS's store config").
   pruneNulls = o:
     if lib.isAttrs o then lib.mapAttrs (_: pruneNulls) (lib.filterAttrs (_: v: v != null) o)
     else if lib.isList o then map pruneNulls (lib.filter (v: v != null) o)
@@ -186,9 +187,18 @@ in
       wantedBy = [ "multi-user.target" ];
       restartTriggers = [ (builtins.toJSON cfg.accounts) ];
       path = [ config.services.postgresql.package mas.package ];
+      # A failed try (MAS not healthy yet on first boot, Synapse briefly down) is retried for about
+      # half an hour; an unchanged switch would not start the unit again. Each try is safe: it only
+      # creates missing accounts.
+      unitConfig = {
+        StartLimitIntervalSec = 3600;
+        StartLimitBurst = 30;
+      };
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        Restart = "on-failure";
+        RestartSec = "30s";
         ExecStart = accountsStart;
         # MAS's own dynamic user (same name, so the same UID while MAS runs): peer auth to its DB.
         DynamicUser = true;
@@ -199,8 +209,6 @@ in
         ] ++ lib.mapAttrsToList (user: file: "password-${user}:${file}") cfg.accounts;
         RuntimeDirectory = "matrix-accounts";
         UMask = "0077";
-        # The password is on mas-cli's command line: hidden from other users' view of /proc.
-        ProtectProc = "invisible";
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;

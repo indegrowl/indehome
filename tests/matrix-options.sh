@@ -62,13 +62,27 @@ if [ -z "$conf" ]; then echo "FAIL synapse store config MISSING"; r=1
 elif printf '%s\n' "$conf" | grep -i 'secret' | grep -qvE "^[a-z_]*secret[a-z_]*: ''\$"; then echo "FAIL synapse store config holds a secret"; r=1
 else echo "ok   synapse store config holds no secret"; fi
 if [ -n "$conf" ] && ! printf '%s\n' "$conf" | grep -q 'public_baseurl'; then echo "ok   synapse store config has no public_baseurl"; else echo "FAIL synapse store config has public_baseurl (or is missing)"; r=1; fi
+# The MAS config in the store: no shared secret, no encryption key, the domain only as the stand-in.
+masPre=$(nix eval --raw "$c.systemd.services.matrix-authentication-service.serviceConfig.ExecStartPre" --apply 'f: builtins.readFile f' 2>/dev/null)
+masCfg=$(printf '%s\n' "$masPre" | grep -o '/nix/store/[a-z0-9]*-config.yaml' | head -n1)
+masConf=$(cat "$masCfg" 2>/dev/null)  # built (realised) by the readFile above
+if [ -z "$masConf" ]; then echo "FAIL MAS store config MISSING"; r=1
+elif printf '%s\n' "$masConf" | grep -qE '^ *(secret|encryption|secret_file|encryption_file):'; then echo "FAIL MAS store config holds a secret"; r=1
+else echo "ok   MAS store config holds no secret"; fi
+for k in public_base homeserver; do
+  v=$(printf '%s\n' "$masConf" | grep -E "^ *$k:"); v=${v#*: }
+  case "$v" in https://unset.invalid/|unset.invalid) echo "ok   MAS store config $k is the stand-in" ;; *) echo "FAIL MAS store config $k = $v"; r=1 ;; esac
+done
 # The accounts unit: once MAS is up, as MAS's own (dynamic) user, passwords only as credentials.
 a=systemd.services.matrix-accounts
 chk $a.serviceConfig.Type '"oneshot"'
 chk $a.serviceConfig.RemainAfterExit true
 chk $a.serviceConfig.DynamicUser true
 chk $a.serviceConfig.User '"matrix-authentication-service"'
-chk $a.serviceConfig.ProtectProc '"invisible"'
+chk $a.serviceConfig.Restart '"on-failure"'
+chk $a.serviceConfig.RestartSec '"30s"'
+chk $a.unitConfig.StartLimitIntervalSec 3600
+chk $a.unitConfig.StartLimitBurst 30
 has $a.after matrix-authentication-service.service
 has $a.requires matrix-authentication-service.service
 has $a.wantedBy multi-user.target
@@ -77,9 +91,7 @@ has $a.serviceConfig.LoadCredential 'password-lunastixx:/run/secrets/matrix_pass
 has $a.serviceConfig.LoadCredential 'config-0:/run/secrets/rendered/mas-runtime.yaml'
 has $a.serviceConfig.LoadCredential 'signing-key:/run/secrets/mas_signing_key'
 # It runs mas-cli with the same config MAS runs with (the store file it builds is MAS's own).
-masPre=$(nix eval --raw "$c.systemd.services.matrix-authentication-service.serviceConfig.ExecStartPre" --apply 'f: builtins.readFile f' 2>/dev/null)
 accStart=$(nix eval --raw "$c.$a.serviceConfig.ExecStart" --apply 'f: builtins.readFile f' 2>/dev/null)
-masCfg=$(printf '%s\n' "$masPre" | grep -o '/nix/store/[a-z0-9]*-config.yaml' | head -n1)
 if [ -n "$masCfg" ] && printf '%s\n' "$accStart" | grep -qF "$masCfg"; then echo "ok   matrix-accounts uses MAS's store config"; else echo "FAIL matrix-accounts does not use MAS's store config ($masCfg)"; r=1; fi
 for f in 'config-0' 'password-indegrowl' 'password-lunastixx'; do
   if printf '%s\n' "$accStart" | grep -qF "\$CREDENTIALS_DIRECTORY/$f"; then echo "ok   matrix-accounts passes $f"; else echo "FAIL matrix-accounts does not pass $f"; r=1; fi

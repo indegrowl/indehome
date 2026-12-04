@@ -17,6 +17,9 @@ for pair in "$@"; do
   # A plain assignment, so an unreadable file stops the script (set -e) instead of an empty password.
   password=$(cat "$file")
   [ -n "$password" ] || { echo "matrix-accounts: empty password file for $user" >&2; exit 1; }
+  # The password is on mas-cli's command line: any local process can read it in /proc/<pid>/cmdline
+  # for the moment mas-cli runs, once per account creation. Accepted: the laptop has no other
+  # human users, and the password is only the first one (changed in the app afterwards).
   # shellcheck disable=SC2086 # MAS_CONFIGS is a list of flags (store and /run paths, no spaces)
   mas-cli manage register-user $MAS_CONFIGS --yes --ignore-password-complexity \
     --password "$password" "$user"
