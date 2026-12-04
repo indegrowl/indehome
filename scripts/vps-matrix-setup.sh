@@ -263,23 +263,35 @@ survey() {
     exit 1
   fi
 
-  stray=$(awk -v tcp="$tcp_ok" -v udp="$udp_ok" -v btcp=" $BLOCK_TCP " -v budp=" $BLOCK_UDP " '
+  # Classify each row once: exempt rows are skipped, rows on an allowed port are skipped,
+  # then B (the owner chose to block it), C (blocked but published by a container runtime,
+  # which the input table does not see) or S (stray).
+  local cls
+  cls=$(awk -v tcp="$tcp_ok" -v udp="$udp_ok" -v btcp=" $BLOCK_TCP " -v budp=" $BLOCK_UDP " '
       $3 == "caddy" && ($2 == 80 || $2 == 443) { next }
       $3 == "tailscaled" { next }
       $1 == "udp" && ($2 == 68 || $2 == 546) { next }
       { ok = ($1 == "tcp") ? tcp : udp
         bl = ($1 == "tcp") ? btcp : budp
-        if (index(ok, " " $2 " ") == 0 && index(bl, " " $2 " ") == 0) print }' <<<"$rows")
+        if (index(ok, " " $2 " ") != 0) next
+        if (index(bl, " " $2 " ") == 0) { print "S", $0; next }
+        if ($3 == "docker-proxy" || $3 == "conmon") print "C", $0
+        else if (!seen[$0]++) print "B", $0 }' <<<"$rows")
+  stray=$(sed -n 's/^S //p' <<<"$cls")
+  blocked=$(sed -n 's/^C //p' <<<"$cls")
+  if [ -n "$blocked" ]; then
+    echo "These ports are published by a container runtime; BLOCK_* cannot close them (proto port process):" >&2
+    echo "$blocked" >&2
+    echo "Stopping before changing anything. Unpublish the port instead." >&2
+    exit 1
+  fi
   if [ -n "$stray" ]; then
     echo "These listeners are open to the network on ports the new firewall would block (proto port process):" >&2
     echo "$stray" >&2
     echo "Stopping before changing anything. Decide with Claude, then rerun with EXTRA_TCP / EXTRA_UDP (allow) or BLOCK_TCP / BLOCK_UDP (keep closed)." >&2
     exit 1
   fi
-  blocked=$(awk -v btcp=" $BLOCK_TCP " -v budp=" $BLOCK_UDP " '
-      { bl = ($1 == "tcp") ? btcp : budp
-        if (index(bl, " " $2 " ") != 0) print "will block: " $1, $2, $3 }' <<<"$rows")
-  [ -z "$blocked" ] || echo "$blocked"
+  sed -n 's/^B /will block: /p' <<<"$cls"
 
   if [ "$ALLOW_DOCKER" != 1 ] && [ "$($DOCKER_CHECK 2>/dev/null || true)" = active ]; then
     echo "Docker is running; its containers may reach host services over docker0 or br-*," >&2
@@ -342,10 +354,12 @@ apply() {
 main() {
   [ $# -eq 2 ] || usage
   [[ $EXTRA_TCP$EXTRA_UDP$BLOCK_TCP$BLOCK_UDP =~ ^[0-9\ ]*$ ]] || { echo "EXTRA_* and BLOCK_* take port numbers only." >&2; exit 2; }
-  local pr x b
+  local pr x b p open
   for pr in TCP UDP; do
     eval "x=\$EXTRA_$pr b=\$BLOCK_$pr"
+    open=" 22 80 443 "; [ $pr = UDP ] && open=" 51820 41641 443 "
     for p in $b; do
+      case "$open" in *" $p "*) echo "$pr $p is always open; it cannot be blocked." >&2; exit 2 ;; esac
       case " $x " in *" $p "*) echo "Port $p is in both EXTRA_$pr and BLOCK_$pr." >&2; exit 2 ;; esac
     done
   done

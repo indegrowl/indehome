@@ -92,8 +92,33 @@ check block_tcp_passes_survey '! SS_EXTRA=$PASST bash "$SCRIPT" survey matrix.ho
 out=$(SS_EXTRA=$MDNS BLOCK_UDP="5353 5355" bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
 check block_udp_passes_survey '! SS_EXTRA=$MDNS bash "$SCRIPT" survey matrix.home.test >/dev/null 2>&1 &&
   [ $rc -eq 0 ] && grep -q "will block: udp 5353" <<<"$out" && grep -q "will block: udp 5355" <<<"$out"'
-check blocked_port_not_accepted '! BLOCK_TCP=25565 bash "$SCRIPT" nftrules matrix.home.test | grep -q 25565'
-check block_and_extra_conflict '! EXTRA_TCP=25565 BLOCK_TCP=25565 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1'
+check blocked_port_not_accepted '
+  base=$(bash "$SCRIPT" nftrules matrix.home.test) && [ -n "$base" ] &&
+  [ "$(BLOCK_TCP=25565 bash "$SCRIPT" nftrules matrix.home.test)" = "$base" ] && ! grep -q 25565 <<<"$base"'
+check block_and_extra_conflict '
+  ! EXTRA_TCP=25565 BLOCK_TCP=25565 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1 &&
+  EXTRA_TCP=5353 BLOCK_UDP=5353 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1'
+check block_always_open_is_error '
+  ! BLOCK_TCP=22 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1 &&
+  ! BLOCK_UDP=51820 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1 &&
+  ! BLOCK_UDP=443 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1 &&
+  BLOCK_UDP=22 BLOCK_TCP=51820 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1'
+TS='tcp LISTEN 0 4096 0.0.0.0:41642 0.0.0.0:* users:(("tailscaled",pid=3,fd=9))
+udp UNCONN 0 0 [::]:546 [::]:* users:(("systemd-network",pid=4,fd=8))'
+out=$(SS_EXTRA=$TS BLOCK_TCP=41642 BLOCK_UDP=546 bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
+check block_exempt_rows_not_reported '[ $rc -eq 0 ] && ! grep -q "will block" <<<"$out"'
+DP='tcp LISTEN 0 4096 0.0.0.0:25565 0.0.0.0:* users:(("docker-proxy",pid=5,fd=4))'
+out=$(SS_EXTRA=$DP BLOCK_TCP=25565 ALLOW_DOCKER=1 bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
+check block_container_published_stops '[ $rc -ne 0 ] && grep -q "container runtime" <<<"$out"'
+out=$(SS_EXTRA=$NGINX BLOCK_TCP=8443 bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
+check block_keeps_port_in_use_stop '[ $rc -ne 0 ] && grep -q nginx <<<"$out"'
+C8='tcp LISTEN 0 4096 0.0.0.0:8443 0.0.0.0:* users:(("caddy",pid=9,fd=7))'
+out=$(SS_EXTRA=$C8 BLOCK_TCP=8443 bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
+check block_caddy_other_port_passes '[ $rc -eq 0 ] && grep -q "will block: tcp 8443 caddy" <<<"$out"'
+P6='tcp LISTEN 0 4096 [::]:25565 [::]:* users:(("passt.avx2",pid=5,fd=8))'
+out=$(SS_EXTRA="$PASST
+$P6" BLOCK_TCP=25565 bash "$SCRIPT" survey matrix.home.test 2>&1)
+check block_lines_deduped '[ "$(grep -c "will block" <<<"$out")" -eq 1 ]'
 check block_rejects_non_numeric '! BLOCK_UDP="53;ls" bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1 && ! BLOCK_TCP=abc bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1'
 
 # Caddy listening anywhere but 80/443 on a public address: stop, unless allowed.
