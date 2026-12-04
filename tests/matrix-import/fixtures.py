@@ -97,6 +97,8 @@ def make_telegram_export(d: Path) -> dict:
                           "answers": [{"text": "SECRET-A1", "voters": 1, "chosen": False},
                                       {"text": "SECRET-A2", "voters": 0, "chosen": False}]},
           text_entities=[]),
+        m(27, 1235, file="(File not included. Change data exporting settings to download.)",
+          media_type="voice_message", self_destruct_period_seconds=10, text_entities=[]),
         m(26, 1240, text="", text_entities=[]),
         # out of order: lower date, higher id
         m(25, 990, text="SECRET-early", text_entities=[_ent("SECRET-early")]),

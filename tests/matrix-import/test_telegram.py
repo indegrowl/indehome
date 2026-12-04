@@ -64,6 +64,10 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(self.msgs[16].media.missing, "deleted")
         self.assertIsNone(self.msgs[16].media.path)
 
+    def test_view_once_file_uses_media_type(self):
+        self.assertEqual((self.msgs[27].media.kind, self.msgs[27].media.missing),
+                         ("voice", "view_once"))
+
     def test_reply_edit_forward_reaction(self):
         m = self.msgs[2]
         self.assertEqual(m.reply_to, "telegram:1")
@@ -90,7 +94,7 @@ class TelegramTests(unittest.TestCase):
         s = telegram_stats(self.dir)
         self.assertEqual(s["skipped_actions"], {"pin_message": 2, "set_chat_wallpaper": 1})
         self.assertEqual(s["reactions_without_sender"], 1)
-        self.assertEqual(s["view_once"], 2)
+        self.assertEqual(s["view_once"], 3)
         self.assertEqual(s["kinds"]["call"], 2)
         self.assertEqual(s["media_bytes"], 50)
 

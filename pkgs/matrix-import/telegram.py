@@ -70,8 +70,10 @@ def _media(raw: dict, export: Path) -> tuple[Media | None, str | None]:
     else:
         kind = "file"
     if raw.get("self_destruct_period_seconds") and rel.startswith("(File"):
-        return Media("video" if "file" in raw and "photo" not in raw else "image",
-                     None, None, None, None, None, None, None, "view_once"), None
+        vkind = "image" if "photo" in raw else _MEDIA_KINDS.get(mt, "video")
+        return Media(kind=vkind, path=None, mimetype=None, name=None, size=None,
+                     width=None, height=None, duration_ms=None,
+                     missing="view_once"), None
     if kind == "sticker" and mime == "application/x-tgsticker":
         rel = raw.get("thumbnail")
         if not rel or rel.startswith("(File"):
@@ -86,8 +88,9 @@ def _media(raw: dict, export: Path) -> tuple[Media | None, str | None]:
     else:
         size = path.stat().st_size
     dur = raw.get("duration_seconds")
-    return Media(kind, path, mime, raw.get("file_name"), size, raw.get("width"),
-                 raw.get("height"), None if dur is None else _ms(dur), missing), None
+    return Media(kind=kind, path=path, mimetype=mime, name=raw.get("file_name"),
+                 size=size, width=raw.get("width"), height=raw.get("height"),
+                 duration_ms=None if dur is None else _ms(dur), missing=missing), None
 
 
 def _special(raw: dict) -> tuple[str, str] | None:
