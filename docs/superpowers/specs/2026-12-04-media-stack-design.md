@@ -332,6 +332,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
   - Their own traffic is metadata lookups (TMDb, TheTVDB through the Servarr metadata service) and Recyclarr fetching the TRaSH Guides from GitHub. None of that is a search or a download.
   - The searching (Prowlarr) and the downloading (qBittorrent) already go only through Surfshark.
   - The apps reach qBittorrent at `http://192.168.15.1:8080` and Prowlarr at `http://192.168.15.1:9696` over the namespace bridge. The host's bridge address `192.168.15.5` is already in `allowedIngress` for this.
+  - allowedEgress 192.168.15.5: the namespace may open connections to the host's bridge address; the host firewall accepts only 7878/8989 from it (modules/arr.nix).
 - **Web pages:** Radarr on **7878**, Sonarr on **8989**, at `http://192.168.1.5:<port>`, home network only. The host firewall accepts those ports only from `192.168.1.0/24`, and from the namespace (`192.168.15.1`, so Prowlarr can push indexers). Not from the VPS tunnel.
 - **Logins (owner, 2026-12-04):** user `admin` in both, forms login required, set by the setup script on every run (as for Prowlarr). **The owner's own passwords, one per app, different from each other and from qBittorrent's and Prowlarr's (given in chat on 2026-12-04).** Claude puts them into `secrets.yml` as `radarr_password` and `sonarr_password` with `secrets.sh set` at build time. They are never written into the repo, the plan, the Nix store or memory. If the building session can't see that chat, it asks the owner again and never generates them.
 - **API keys:** `radarr_api_key` and `sonarr_api_key`, generated at build time (32 lowercase hex characters). They reach each app through a sops-rendered environment file (`RADARR__AUTH__APIKEY`, `SONARR__AUTH__APIKEY`), as Prowlarr's does. The setup script, Recyclarr and Prowlarr read them from `/run/secrets`.
@@ -370,6 +371,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
   - The add dialogs remember the last profile picked in the browser, so the server can't set a default. The owner picks the original-language profile once. Radarr's and Sonarr's own built-in profiles stay (nothing is deleted).
   - Order: the apps start, then Recyclarr, then `radarr-setup` and `sonarr-setup` (they want it but don't require it, so a failed sync never stops them). The setup then fixes Radarr's profile language: Recyclarr 8.8.1 creates both profiles with language Original and can't change it, and `radarr-setup` sets them to Any (and `radarr-profiles`, run after each successful sync, in case the first sync failed and a later one created them). Recyclarr waits for network-online and for the apps to answer, and gives up after 15 min, so the setups never wait on it forever. Recyclarr also runs daily at 05:00, after the 03:00 backup and the 04:00 music upload. A failed run shows in `systemctl --failed`. The apps keep working with the last synced rules.
   - Recyclarr never deletes custom formats or profiles it doesn't manage. Its `delete_old_custom_formats` stays off.
+  - Once Recyclarr has a clone of the guides, a failed fetch (GitHub down) syncs on the stale copy and succeeds: the rules keep working, and guide updates wait for the next successful fetch.
 - **Memory caps:** Radarr and Sonarr `MemoryMax=1G` each, Recyclarr `512M`.
 - **Backup:** `/var/lib/radarr` and `/var/lib/sonarr` (followed movies and shows, history) are covered by the nightly `/var/lib` backup. Recyclarr's state is a cache only.
 - **New secrets** (in `secrets.example.yml` and `modules/secrets.nix`): `radarr_api_key`, `sonarr_api_key`, `radarr_password`, `sonarr_password`.
@@ -378,7 +380,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 - **VM test** (extending `tests/prowlarr.nix` or a new `tests/arr.nix`):
   - The setup services finish, and a second run changes nothing.
   - Both apps show the qBittorrent client (its own **Test** passes against the qBittorrent in `surf`), their root folder, and the declared media management and naming.
-  - Prowlarr lists both apps, and the indexers appear in them.
+  - Prowlarr lists both apps and reaches them; each app's setup makes Prowlarr start an indexer sync. (The indexers appearing in the apps is checked on the laptop: see the notes below.)
   - Recyclarr, run against a pinned copy of the TRaSH Guides (the VM has no internet), creates both profiles per app: "Language: Not Original" at -10000 in the default one and absent from "Any language".
   - The web pages answer from the LAN subnet only. The logins work and a wrong password is refused.
   - A file placed as a finished download is imported as a hardlink (link count 2).
@@ -392,12 +394,14 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 ### Done when (on the laptop, after the owner says the transfer has finished)
 1. Radarr (`:7878`) and Sonarr (`:8989`) open from the desktop with the `admin` login. Through the VPS tunnel they don't.
 2. The setup services print `unchanged` on a second run, and Recyclarr's sync succeeds.
-3. **Radarr:** adding *Sintel* (Blender, freely licensed) downloads it through qBittorrent. It's imported into `movies/Sintel (2010)/` as a hardlink (same inode as the copy in `downloads/movies`), and the torrent keeps seeding.
+3. **Radarr:** adding *Sintel* (Blender, freely licensed) downloads it through qBittorrent. It's imported into `movies/Sintel (2010)/` as a hardlink (same inode as the copy in `/srv/media/downloads`: flat, the categories are labels only), and the torrent keeps seeding.
 4. **Sonarr:** adding *Pioneer One* (a Creative Commons series) downloads nothing. Monitoring one episode and searching imports it into `tv/` as a hardlink.
 5. Deleting a test file by hand unmonitors it, and nothing is downloaded again.
 
 ### Notes from the design review
 - **"Language: Not Original" exists for both apps (checked 2026-12-04):** TRaSH trash_id Radarr `d6e9318c875905d6cfb5bee961afcea9`, Sonarr `ae575f95ab639ba5d15f663bf019e3e8` (each app has its own ID; Sonarr's corrected at build time), default score -10000, a negated "Original" language condition. It is on the Radarr and Sonarr language tips pages. Per the guide, Radarr's profile language must be **Any** when language custom formats are used. The builder confirms the ID against the guide copy Recyclarr pulls.
+- **First-deploy indexer-sync race (final review):** on the first deploy, `prowlarr-setup` (its declaration changed) adds the Radarr and Sonarr applications while the apps are still running their first-start migrations. Prowlarr's sync on add fails and it backs off; its scheduled sync is hours away. Handled: `radarr-setup` and `sonarr-setup` end every run with no failure by asking Prowlarr for an `ApplicationIndexerSync` (`POST /api/v1/command` at `http://192.168.15.1:9696`, Prowlarr's key from `/run/secrets`). It is informational, not a change (a second run still prints `unchanged`). If Prowlarr doesn't answer, the setup fails and retries like any other failed item.
+- **"Indexers listed in the apps" is checked on the laptop, not in the VM:** the VM has no internet in `surf`, so every indexer fails its test and the apps refuse to save it. The VM test checks both directions of the wiring (Prowlarr reaches the apps, the apps call Prowlarr back) and that the setups make Prowlarr start a sync.
 - **No push before the transfer ends (Claude's call):** a push to `main` is a deploy (comin), so the whole step waits for the owner's word, not only the checks on the laptop. Doc commits stay local until then.
 
 ### Left to the builder

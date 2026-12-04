@@ -24,6 +24,9 @@
 # is in allowedIngress. That can't go in extraForwardRules: the NixOS forward chain accepts every
 # DNATed connection ("allow port forward") before reaching them. A drop in any forward chain is
 # final, so this table's verdict holds whatever the NixOS chain says.
+#
+# allowedEgress 192.168.15.5: the namespace may open connections to the host's bridge address;
+# the host firewall accepts only 7878/8989 from it (modules/arr.nix).
 { config, lib, pkgs, inputs, ... }:
 let
   cfg = config.indehome.surfshark;
