@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-04-matrix-design.md` (phase 1 only; phase 2 gets its own plan).
 
+**Execution (owner, 2026-12-04):** plan approved; subagent-driven, every reviewer on Opus.
+
 **Build order:** after media step 3 is merged (the spec says "after media step 2"; step 3 is in progress, and both edit `flake.nix`, `secrets.nix` and `secrets.example.yml`). Rebase this branch onto `main` before Task 1.
 
 ## Global Constraints
@@ -175,7 +177,7 @@ Nodes: `laptop` (imports `secrets.nix`, `postgres.nix`, `matrix.nix`; nftables f
 - Modify: `scripts/check-public.sh`
 - Modify: `tests/check-public.sh`
 
-The domain is already in `docs/superpowers/specs/2026-12-04-media-stack-design.md` and in the history. The owner chose to leave that, so a plain check of `matrix_domain` would fail forever. **(Claude's call, confirm in review:)** for `matrix_domain` only, the history check is skipped and that one file is ignored in the tracked-file check. Every other file and the built system are still checked. The rule lives in the script as one `name<TAB>path` exception list.
+The domain is already in `docs/superpowers/specs/2026-12-04-media-stack-design.md` and in the history. The owner chose to leave that, so a plain check of `matrix_domain` would fail forever. **(Claude's call, approved with the plan by the owner, 2026-12-04:)** for `matrix_domain` only, the history check is skipped and that one file is ignored in the tracked-file check. Every other file and the built system are still checked. The rule lives in the script as one `name<TAB>path` exception list.
 
 - [ ] **Step 1: Add tests to `tests/check-public.sh`,** with a fake `matrix_domain: fake-domain.test` assembled at runtime:
   - `domain_in_new_file_fails`: a new tracked file containing it fails and names `matrix_domain`.
