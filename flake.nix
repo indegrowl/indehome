@@ -42,6 +42,11 @@
             bash ${./tests/qbt-password-hash.sh} ${./scripts/qbt-password-hash.py}
             touch $out
           '';
+        arr-setup = pkgs.runCommand "arr-setup-tests"
+          { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 ${./tests/arr-setup-test.py} ${./pkgs/arr-setup.py}
+            touch $out
+          '';
         laptop-scripts = pkgs.runCommand "laptop-scripts-tests"
           { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.shellcheck ]; } ''
             shellcheck -s bash ${./pkgs/charge-cap.sh} ${./pkgs/backlights-off.sh} ${./pkgs/comin-kick.sh}
