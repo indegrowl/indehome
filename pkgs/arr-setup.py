@@ -81,7 +81,7 @@ class Api:
             try:
                 self.call("GET", "/api/v1/system/status")
                 return
-            except (Fail, OSError):
+            except (Fail, OSError, ValueError):
                 if time.monotonic() >= deadline:
                     raise Fail("%s did not answer within %ds" % (name, seconds))
                 time.sleep(1)

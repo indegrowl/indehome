@@ -58,6 +58,7 @@ class Fake:
         self.host = {"id": 1, "authenticationMethod": "none", "authenticationRequired": "enabled",
                      "username": "", "password": "", "passwordConfirmation": "", "port": 9696}
         self.fail = 0        # answer 503 this many more times
+        self.garbage = 0     # answer 200 with a non-JSON body this many more times
         self.next_id = 1
 
     def new_id(self):
@@ -97,6 +98,14 @@ class Fake:
                     if fake.fail > 0:
                         fake.fail -= 1
                         return self.reply(503, {"message": "starting"})
+                    if fake.garbage > 0:
+                        fake.garbage -= 1
+                        data = b"<html>Starting</html>"
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
                     if self.headers.get("X-Api-Key") != KEY:
                         return self.reply(401, {"message": "bad key"})
                     self.route(method, path, query, body)
@@ -311,6 +320,11 @@ class ArrSetupTest(unittest.TestCase):
         r = self.run_script(wait="2")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Prowlarr did not answer", r.stderr)
+
+    def test_waits_through_non_json_startup_page(self):
+        self.fake.garbage = 2
+        self.run_ok()
+        self.assertEqual(len(self.fake.indexers), 2)
 
     def test_unknown_field_fails(self):
         self.decl["prowlarr"]["indexers"][0]["fields"]["nonsuchfield"] = "x"
