@@ -64,6 +64,12 @@ class FakeSynapse:
     def events(self, room):
         return [e for e in self.rooms[room]["events"]]
 
+    def lose(self, room, event_id):
+        """An event the database lost (a crash of a Postgres that never flushes)."""
+        with self.lock:
+            self.rooms[room]["events"] = [e for e in self.rooms[room]["events"]
+                                          if e["event_id"] != event_id]
+
     def tagged(self, room, part="msg"):
         return [e for e in self.events(room)
                 if e["content"].get("org.indehome.import", {}).get("part") == part]

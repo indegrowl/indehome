@@ -11,7 +11,7 @@ import fake_synapse
 from client import Client, ServerError, UploadTooLarge
 from fake_synapse import FakeSynapse
 from fixtures import make_msgstore, make_telegram_export
-from importer import ImportFailed, check, finish, run, start, txn_id
+from importer import ImportFailed, check, check_ok, finish, run, start, txn_id
 from model import Media, Message, merge
 from state import State
 from telegram import read_telegram
@@ -502,6 +502,25 @@ class CheckTests(Base):
         self.fake.inject(room, OWNER, "m.room.message", dup)
         res = check(c, self.state, room, exp)
         self.assertEqual(res["duplicates"], [f"{dup['org.indehome.import']['id']} msg"])
+
+
+    def test_check_counts_every_part(self):
+        # The database lost the newest parts (an edit, a reaction) that the state still records,
+        # as after a crash of the build's Postgres: msg counts still agree, check must not.
+        c, room, msgs, last = self.import_all()
+        finish(c, self.state, room, last)
+        exp = self.expected(msgs)
+        res = check(c, self.state, room, exp)
+        n = len(self.fake.ours(room))
+        self.assertEqual(res["events"], {"state": n, "room": n})
+        self.assertTrue(check_ok(res))
+        lost = [e for e in self.fake.ours(room) if e["content"]["org.indehome.import"]["part"] != "msg"][-1]
+        self.fake.lose(room, lost["event_id"])
+        res = check(c, self.state, room, exp)
+        self.assertEqual(res["telegram"]["room"], exp["telegram"])
+        self.assertEqual(res["whatsapp"]["room"], exp["whatsapp"])
+        self.assertEqual(res["events"], {"state": n, "room": n - 1})
+        self.assertFalse(check_ok(res))
 
 
 class CliTests(Base):

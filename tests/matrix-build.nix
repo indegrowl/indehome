@@ -698,5 +698,20 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("ls /var/lib/matrix-move/*.err")
         laptop.fail("grep -aq SECRET- /var/lib/matrix-move/*.err")
         assert captured and not [out for out in captured if "SECRET-" in out], "an output quotes the fixtures' text"
+
+    with subtest("clean_shutdown_marker"):
+        # Every boot removes the marker; only a clean shutdown (after Postgres stopped) writes it.
+        U = "matrix-build-clean-shutdown.service"
+        build.succeed("test ! -e /work/clean-shutdown")
+        build.succeed(f"journalctl -b -u {U} | grep -q 'no clean-shutdown marker'")  # the first boot
+        build.shutdown()
+        build.start()
+        build.wait_for_unit(U)
+        build.succeed(f"journalctl -b -u {U} | grep -q 'the last shutdown was clean'")
+        build.succeed("test ! -e /work/clean-shutdown")
+        build.crash()
+        build.start()
+        build.wait_for_unit(U)
+        build.succeed(f"journalctl -b -u {U} | grep -q 'no clean-shutdown marker: the last stop was unclean'")
   '';
 }

@@ -10,11 +10,14 @@
 #                  of WORK/snapshot.dump (with its progress). Needs WORK/signing.key and
 #                  WORK/snapshot.dump (the laptop's, from matrix-move snapshot); with
 #                  MATRIX_BUILD_ALLOW_EMPTY=1 and no snapshot, Synapse starts on an empty database
-#                  (testing the VM only).
+#                  (testing the VM only). It resumes an import (WORK/state.sqlite) only after a
+#                  clean shutdown (WORK/clean-shutdown, which the VM writes once Postgres has
+#                  stopped and removes at boot): the build's Postgres never flushes, so a killed VM
+#                  loses writes that state.sqlite still records, and a resume would skip them.
 #   ssh [CMD...]   run CMD (or a shell) in the VM as root, e.g. `ssh matrix-import measure`.
 #   dump           stop Synapse; write WORK/build.dump and copy the media store to
 #                  WORK/media_store/ (progress and time remaining on stderr).
-#   stop           shut the VM down cleanly.
+#   stop           shut the VM down cleanly (killed after 2 minutes: an unclean stop).
 # The work folder is shared read-write at /work and the two chat sources read-only at
 # /src/telegram and /src/whatsapp; the Postgres database and Synapse's media live on the VM's disk
 # (WORK/matrix-build.qcow2), never in the repo or the Nix store. Nothing here reads the sources.
@@ -91,10 +94,15 @@ start() {
   for f in ssh_key ssh_key.pub registration.yaml synapse-runtime.yaml as_token; do
     [ -s "$WORK/$f" ] || die "$WORK/$f is missing: run prepare first"
   done
+  ! running || die "the VM is already running (stop it first)"
   # The import's progress points into the database on the disk image: without the image, a new
   # one would restore the snapshot under it (and the events it records would be gone).
   if [ -e "$WORK/state.sqlite" ] && [ ! -e "$WORK/matrix-build.qcow2" ]; then
     die "$WORK has an import's state.sqlite but no disk image (matrix-build.qcow2): start a fresh work folder"
+  fi
+  # After an unclean stop the disk lost the database's recent writes, which state.sqlite records.
+  if [ -e "$WORK/state.sqlite" ] && [ ! -e "$WORK/clean-shutdown" ]; then
+    die "the VM did not shut down cleanly since the import started ($WORK/clean-shutdown is missing), so its database may have lost events the import recorded: unclean stop: start a fresh work folder"
   fi
   [ -s "$WORK/signing.key" ] || die "$WORK/signing.key is missing (the laptop's, from matrix-move snapshot)"
   if [ -s "$WORK/snapshot.dump" ]; then
@@ -107,7 +115,6 @@ start() {
   fi
   [ -d "$TELEGRAM" ] || die "the Telegram export folder is missing: $TELEGRAM"
   [ -d "$WHATSAPP" ] || die "the WhatsApp folder is missing: $WHATSAPP"
-  ! running || die "the VM is already running (stop it first)"
   if [ -e /dev/kvm ]; then kvm=(--device /dev/kvm); else log "no /dev/kvm: the VM will be very slow"; fi
 
   log "building the VM"
@@ -155,6 +162,7 @@ stop() {
     sleep 1
   done
   log "no clean shutdown after 2 minutes; stopping the container"
+  log "unclean stop: the VM's database may have lost recent writes; an import can't resume from this work folder: start a fresh work folder"
   podman stop -t 30 "$NAME" > /dev/null
 }
 

@@ -236,8 +236,10 @@ def check(client: Client, state: State, room: str, expected: dict[str, int], *,
           progress: Callable[[str], None] = print,
           clock: Callable[[], float] = time.monotonic) -> dict:
     """Per source: messages the readers yield (expected), recorded in the state, and tagged
-    "msg" events found by paging the room as the owner. Plus duplicate tags and placeholders.
-    Progress every CHECK_PROGRESS_PAGES pages, against the events the state recorded."""
+    "msg" events found by paging the room as the owner. Plus duplicate tags, placeholders, and
+    every part (msg, edit, reactions): the state's event rows for the room against the tagged
+    events in it, so an edit or reaction the database lost (a crash of a Postgres that never
+    flushes) shows. Progress every CHECK_PROGRESS_PAGES pages, against the state's events."""
     total = state.db.execute("SELECT COUNT(*) FROM events WHERE room_id = ?", (room,)).fetchone()[0]
     rate = _Rate(clock)
     pages = events = 0
@@ -274,11 +276,14 @@ def check(client: Client, state: State, room: str, expected: dict[str, int], *,
                     "room": in_room.get(src, 0)}
     out["duplicates"] = sorted(f"{i} {p}" for (i, p), c in seen.items() if c > 1)
     out["placeholders"] = placeholders
+    out["events"] = {"state": total, "room": sum(seen.values())}
     return out
 
 
 def check_ok(result: dict) -> bool:
     if result["duplicates"]:
         return False
+    if result["events"]["state"] != result["events"]["room"]:
+        return False
     return all(len({v["source"], v["state"], v["room"]}) == 1
-               for k, v in result.items() if k not in ("duplicates", "placeholders"))
+               for k, v in result.items() if k not in ("duplicates", "placeholders", "events"))

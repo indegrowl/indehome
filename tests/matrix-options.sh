@@ -148,6 +148,10 @@ has systemd.services.matrix-synapse.requires '"matrix-build-db.service"'
 has systemd.services.matrix-synapse.after '"matrix-build-db.service"'
 has systemd.services.matrix-build-db.before '"matrix-synapse.service"'
 chk systemd.services.matrix-build-ssh-key.unitConfig.RequiresMountsFor '"/work"'
+# The clean-shutdown marker: written after Postgres stops (ordered before it), before /work goes.
+has systemd.services.matrix-build-clean-shutdown.before '"postgresql.service"'
+chk systemd.services.matrix-build-clean-shutdown.unitConfig.RequiresMountsFor '"/work"'
+chk systemd.services.matrix-build-clean-shutdown.serviceConfig.RemainAfterExit true
 chk virtualisation.graphics false
 chk systemd.services.matrix-synapse.serviceConfig.MemoryMax '"4G"'
 chk $s.package.version "$synV"

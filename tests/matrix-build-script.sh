@@ -16,7 +16,8 @@ stub podman 'case " $* " in
   *"config.system.build.vm"*) echo /nix/store/fake-matrix-build-vm ;;
   *" run -d "*) : > "$RUNNING" ;;
 esac; exit 0'
-stub ssh 'case " $* " in *" systemctl poweroff"*) rm -f "$RUNNING" ;; esac; exit 0'
+# (HANG=1: the VM ignores the poweroff.)
+stub ssh 'case " $* " in *" systemctl poweroff"*) [ "${HANG:-0}" = 1 ] || rm -f "$RUNNING" ;; esac; exit 0'
 stub sleep
 export PATH="$W/bin:$PATH" RUNNING=$W/running
 
@@ -86,9 +87,22 @@ check start_refuses_state_without_disk '[ $rc -ne 0 ] && grep -q "fresh work fol
 out=$(MATRIX_BUILD_ALLOW_EMPTY=1 bash "$SCRIPT" start 2>&1); rc=$?
 check allow_empty_refuses_state_without_disk '[ $rc -ne 0 ] && ! grep -q "^podman run" $LOG'
 : > "$T/work/matrix-build.qcow2"
+# The disk is there, but the VM never shut down cleanly (no clean-shutdown marker, which the VM
+# writes once Postgres has stopped): Postgres runs without flushing, so the disk lost writes that
+# state.sqlite still records. Resuming would skip them forever.
+out=$(bash "$SCRIPT" start 2>&1); rc=$?
+check start_refuses_after_unclean_stop '[ $rc -ne 0 ] && grep -qF "unclean stop: start a fresh work folder" <<<"$out" \
+  && ! grep -q "^podman run" $LOG'
+: > "$T/work/clean-shutdown"
 out=$(bash "$SCRIPT" start 2>&1); rc=$?
 check start_resumes_with_disk '[ $rc -eq 0 ] && grep -q "^podman run -d " $LOG'
 bash "$SCRIPT" stop >/dev/null 2>&1
+# A VM that ignores the poweroff is killed: that is an unclean stop, and stop says so.
+: > "$RUNNING"; : > "$LOG"
+out=$(HANG=1 bash "$SCRIPT" stop 2>&1); rc=$?
+check stop_kill_warns_unclean 'grep -q "^podman stop" $LOG && grep -qF "unclean stop" <<<"$out" \
+  && grep -qF "start a fresh work folder" <<<"$out"'
+rm -f "$RUNNING"
 
 # start: needs prepare, the signing key and a snapshot (or MATRIX_BUILD_ALLOW_EMPTY=1).
 setup start

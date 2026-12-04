@@ -201,6 +201,41 @@ in
       };
     };
 
+    # Postgres here never flushes, so a VM killed mid-import loses the database's recent writes,
+    # while state.sqlite (durable, in the work folder) still records them: a resume would skip
+    # those parts forever. So a clean shutdown leaves ${w}/clean-shutdown, written once Postgres
+    # has stopped (and the disk is synced), and every boot removes it; scripts/matrix-build.sh
+    # start resumes an import only when it is there. Started before Postgres, so it stops after
+    # it (shutdown runs the start order backwards), and before the work folder is unmounted.
+    systemd.services.matrix-build-clean-shutdown = {
+      description = "Records a clean shutdown in the work folder, once Postgres has stopped";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "postgresql.service" "postgresql.target" ];
+      unitConfig.RequiresMountsFor = w;
+      path = [ pkgs.coreutils config.systemd.package ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "matrix-build-boot-mark" ''
+          if [ -e ${w}/clean-shutdown ]; then
+            echo "the last shutdown was clean"
+          else
+            echo "no clean-shutdown marker: the last stop was unclean (or this is the first boot)"
+          fi
+          rm -f ${w}/clean-shutdown
+        '';
+        ExecStop = pkgs.writeShellScript "matrix-build-clean-shutdown" ''
+          if systemctl is-active --quiet postgresql.service; then
+            echo "postgresql is still running: no clean-shutdown marker"
+            exit 0
+          fi
+          sync
+          touch ${w}/clean-shutdown
+          echo "clean shutdown recorded"
+        '';
+      };
+    };
+
     services.postgresql.settings = {
       fsync = false;
       synchronous_commit = "off";
