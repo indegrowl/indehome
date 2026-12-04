@@ -58,6 +58,14 @@
             bash ${./tests/matrix-move.sh} ${./pkgs/matrix-move.sh}
             touch $out
           '';
+        matrix-import-unit = pkgs.runCommand "matrix-import-unit-tests"
+          { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            mkdir pkgs tests
+            cp -r ${./pkgs/matrix-import} pkgs/matrix-import
+            cp -r ${./tests/matrix-import} tests/matrix-import
+            python3 -m unittest discover -s tests/matrix-import -v
+            touch $out
+          '';
         matrix-accounts = pkgs.runCommand "matrix-accounts-shellcheck"
           { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
             shellcheck ${./pkgs/matrix-accounts.sh}
