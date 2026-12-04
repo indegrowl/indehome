@@ -36,7 +36,7 @@ If the provider's web panel has a firewall for this server, allow **TCP 80 and 4
 From the desktop, in the repo:
 
 ```sh
-D=$(scripts/secrets.sh cat | sed -n 's/^matrix_domain: //p')
+D=$(scripts/secrets.sh cat | sed -n 's/^matrix_domain: *//p' | sed "s/^[\"']//; s/[\"'] *$//")
 ssh root@srv1996183 "bash -s -- apply '$D'" < scripts/vps-matrix-setup.sh
 ```
 
