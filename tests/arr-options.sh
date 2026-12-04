@@ -1,0 +1,136 @@
+# Checks that modules/arr.nix (Radarr, Sonarr, their setup services, Recyclarr) is set up on the
+# laptop as the spec says. Run: scripts/nix.sh sh tests/arr-options.sh
+c=.#nixosConfigurations.indehome.config
+r=0
+chk() { v=$(nix eval --json "$c.$1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1 = $v (want $2)"; r=1; fi; }
+hasnt() { v=$(nix eval --json "$c.$1" 2>/dev/null) || { echo "FAIL $1 MISSING"; r=1; return; }; if printf '%s' "$v" | grep -qF "$2"; then echo "FAIL $1 has $2"; r=1; else echo "ok   $1 lacks $2"; fi; }
+has() { if nix eval --json "$c.$1" 2>/dev/null | grep -qF "$2"; then echo "ok   $1 has $2"; else echo "FAIL $1 lacks $2"; r=1; fi; }
+
+# Memory caps.
+chk systemd.services.radarr.serviceConfig.MemoryMax '"1G"'
+chk systemd.services.sonarr.serviceConfig.MemoryMax '"1G"'
+chk systemd.services.recyclarr.serviceConfig.MemoryMax '"512M"'
+
+# Never on the bare root disk: the apps and their setups wait for the media image.
+for s in radarr sonarr radarr-setup sonarr-setup; do
+  has systemd.services.$s.unitConfig.RequiresMountsFor '"/srv/media"'
+  has systemd.services.$s.after media-layout.service
+done
+
+# On the host, not in surf; qBittorrent and Prowlarr still are.
+for s in radarr sonarr radarr-setup sonarr-setup; do
+  chk systemd.services.$s.vpnConfinement.enable false
+done
+for s in qbittorrent prowlarr prowlarr-setup; do
+  chk systemd.services.$s.vpnConfinement.enable true
+done
+
+# Files: group media, group-writable.
+for a in radarr sonarr; do
+  has users.users.$a.extraGroups '"media"'
+  chk systemd.services.$a.serviceConfig.UMask '"0002"'
+done
+
+# Web pages: home network and the namespace (Prowlarr) only; never the VPS tunnel.
+has networking.firewall.extraInputRules 'ip saddr 192.168.1.0/24 tcp dport { 7878, 8989 } accept'
+has networking.firewall.extraInputRules 'iifname \"surf-br\" ip saddr 192.168.15.1 tcp dport { 7878, 8989 } accept'
+rules=$(nix eval --raw "$c.networking.firewall.extraInputRules" 2>/dev/null)
+if printf '%s\n' "$rules" | grep '10\.77' | grep -qE '7878|8989'; then echo "FAIL a rule opens 7878/8989 to 10.77"; r=1; else echo "ok   no 10.77 rule for 7878/8989"; fi
+hasnt networking.firewall.allowedTCPPorts 7878
+hasnt networking.firewall.allowedTCPPorts 8989
+chk services.radarr.openFirewall false
+chk services.sonarr.openFirewall false
+
+# App settings (environment variables) and the API key from the sops-rendered file.
+for a in radarr sonarr; do
+  A=$(echo $a | tr a-z A-Z)
+  port=$([ $a = radarr ] && echo 7878 || echo 8989)
+  chk systemd.services.$a.environment.${A}__SERVER__PORT "\"$port\""
+  chk systemd.services.$a.environment.${A}__AUTH__METHOD '"Forms"'
+  chk systemd.services.$a.environment.${A}__AUTH__REQUIRED '"Enabled"'
+  chk systemd.services.$a.environment.${A}__LOG__LEVEL '"info"'
+  chk systemd.services.$a.environment.${A}__LOG__ANALYTICSENABLED '"false"'
+  chk systemd.services.$a.environment.${A}__UPDATE__MECHANISM '"external"'
+  chk services.$a.environmentFiles "[\"/run/secrets/rendered/$a.env\"]"
+  hasnt systemd.services.$a.environment APIKEY
+done
+
+# Setup services: oneshot on the host, bounded retries, own state dir.
+for a in radarr sonarr; do
+  s=$a-setup
+  chk systemd.services.$s.serviceConfig.Type '"oneshot"'
+  chk systemd.services.$s.serviceConfig.Restart '"on-failure"'
+  chk systemd.services.$s.serviceConfig.RestartSec 30
+  chk systemd.services.$s.serviceConfig.RemainAfterExit true
+  chk systemd.services.$s.unitConfig.StartLimitIntervalSec '"1h"'
+  chk systemd.services.$s.unitConfig.StartLimitBurst 20
+  chk systemd.services.$s.serviceConfig.CapabilityBoundingSet '""'
+  chk systemd.services.$s.serviceConfig.StateDirectory "\"arr-setup-$a\""
+  chk systemd.services.$s.serviceConfig.StateDirectoryMode '"0700"'
+  chk systemd.services.$s.serviceConfig.ProtectSystem '"strict"'
+  chk systemd.services.$s.serviceConfig.NoNewPrivileges true
+  chk systemd.services.$s.environment.ARR_SETUP_STATE "\"/var/lib/arr-setup-$a/state.json\""
+  has systemd.services.$s.after $a.service
+  has systemd.services.$s.partOf $a.service
+  has systemd.services.$s.wantedBy $a.service
+  has systemd.services.$s.restartTriggers arr-setup-$a.json
+done
+
+# Secrets: each change restarts what reads it.
+has sops.secrets.radarr_api_key.restartUnits radarr.service
+has sops.secrets.radarr_api_key.restartUnits prowlarr-setup.service
+has sops.secrets.sonarr_api_key.restartUnits sonarr.service
+has sops.secrets.sonarr_api_key.restartUnits prowlarr-setup.service
+has sops.secrets.radarr_password.restartUnits radarr-setup.service
+has sops.secrets.sonarr_password.restartUnits sonarr-setup.service
+has sops.secrets.qbittorrent_password.restartUnits radarr-setup.service
+has sops.secrets.qbittorrent_password.restartUnits sonarr-setup.service
+
+# Recyclarr: after both setups (not required by them), daily at 05:00.
+for s in radarr-setup.service sonarr-setup.service; do
+  has systemd.services.recyclarr.after $s
+  has systemd.services.recyclarr.wantedBy $s
+  hasnt systemd.services.recyclarr.requires $s
+done
+chk systemd.timers.recyclarr.timerConfig.OnCalendar '"*-*-* 05:00:00"'
+y='y: let s = y.services.recyclarr.configuration; in'
+ychk() { v=$(nix eval --json "$c" --apply "$y $1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   recyclarr: $1"; else echo "FAIL recyclarr: $1 = $v (want $2)"; r=1; fi; }
+ychk 'map (p: p.name) s.radarr.radarr.quality_profiles' '["HD Bluray + WEB","Any language"]'
+ychk 'map (p: p.name) s.sonarr.sonarr.quality_profiles' '["WEB-1080p","Any language"]'
+ychk 'map (p: p.trash_id) s.radarr.radarr.quality_profiles' '["d1d67249d3890e49bc12e275d989a7e9","d1d67249d3890e49bc12e275d989a7e9"]'
+ychk 'map (p: p.trash_id) s.sonarr.sonarr.quality_profiles' '["72dae194fc92bf828f32cde7744e51a1","72dae194fc92bf828f32cde7744e51a1"]'
+ychk 's.sonarr.sonarr.custom_format_groups.skip' '["74aff4168620ed49dcc67e92b2c2a5b4"]'
+ychk 'map (a: a.quality_definition.type) [ s.radarr.radarr s.sonarr.sonarr ]' '["movie","series"]'
+ychk 'map (a: a.delete_old_custom_formats) [ s.radarr.radarr s.sonarr.sonarr ]' '[false,false]'
+ychk 's.radarr.radarr.custom_formats' '[{"assign_scores_to":[{"name":"HD Bluray + WEB","score":-10000}],"trash_ids":["d6e9318c875905d6cfb5bee961afcea9"]}]'
+ychk 's.sonarr.sonarr.custom_formats' '[{"assign_scores_to":[{"name":"WEB-1080p","score":-10000}],"trash_ids":["ae575f95ab639ba5d15f663bf019e3e8"]}]'
+ychk '[ s.radarr.radarr.api_key s.sonarr.sonarr.api_key ]' '[{"_secret":"/run/secrets/radarr_api_key"},{"_secret":"/run/secrets/sonarr_api_key"}]'
+
+# The rendered declarations: declared values, secrets only as /run/secrets paths.
+dchk() { v=$(nix eval --json "$c.systemd.services.$1-setup.restartTriggers" --apply "l: let all = builtins.fromJSON (builtins.readFile (builtins.head l)); d = all.$1; in $2" 2>/dev/null || echo MISSING); if [ "$v" = "$3" ]; then echo "ok   $1 declaration: $2"; else echo "FAIL $1 declaration: $2 = $v (want $3)"; r=1; fi; }
+for a in radarr sonarr; do
+  port=$([ $a = radarr ] && echo 7878 || echo 8989)
+  dchk $a 'builtins.attrNames all' "[\"$a\"]"
+  dchk $a '[ d.url d.apiBase ]' "[\"http://127.0.0.1:$port\",\"/api/v3\"]"
+  dchk $a '[ d.apiKeyFile d.login ]' "[\"/run/secrets/${a}_api_key\",{\"passwordFile\":\"/run/secrets/${a}_password\",\"username\":\"admin\"}]"
+  dchk $a 'map (c: [ c.name c.implementation c.enable c.priority c.removeCompletedDownloads c.removeFailedDownloads c.secretFields ]) d.downloadClients' \
+    '[["qBittorrent","QBittorrent",true,1,true,true,{"password":"/run/secrets/qbittorrent_password"}]]'
+  dchk $a 'builtins.filter (n: builtins.match "(.*[Pp]assword.*|.*[Aa]pi[Kk]ey.*)" n != null) (builtins.attrNames (builtins.head d.downloadClients).fields)' '[]'
+  dchk $a 'd.mediaManagement.copyUsingHardlinks && !d.mediaManagement.importExtraFiles && !d.mediaManagement.setPermissionsLinux && d.mediaManagement.recycleBin == "" && d.mediaManagement.minimumFreeSpaceWhenImporting == 10240' 'true'
+done
+dchk radarr '(builtins.head d.downloadClients).fields' '{"host":"192.168.15.1","movieCategory":"movies","port":8080,"useSsl":false,"username":"admin"}'
+dchk sonarr '(builtins.head d.downloadClients).fields' '{"host":"192.168.15.1","port":8080,"tvCategory":"tv","useSsl":false,"username":"admin"}'
+dchk radarr 'd.rootFolders' '["/srv/media/movies"]'
+dchk sonarr 'd.rootFolders' '["/srv/media/tv"]'
+dchk radarr 'd.mediaManagement.autoUnmonitorPreviouslyDownloadedMovies' 'true'
+dchk sonarr 'd.mediaManagement.autoUnmonitorPreviouslyDownloadedEpisodes' 'true'
+dchk radarr 'd.naming' '{"movieFolderFormat":"{Movie Title} ({Release Year})","renameMovies":true}'
+dchk sonarr 'd.naming' '{"renameEpisodes":true,"seasonFolderFormat":"Season {season}","standardEpisodeFormat":"{Series Title} - S{season:00}E{episode:00} - {Episode Title} {Quality Full}"}'
+
+# Prowlarr: its setup still renders only Prowlarr, now with both applications (full sync).
+pchk() { v=$(nix eval --json "$c.systemd.services.prowlarr-setup.restartTriggers" --apply "l: let all = builtins.fromJSON (builtins.readFile (builtins.head l)); d = all.prowlarr; in $1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   prowlarr declaration: $1"; else echo "FAIL prowlarr declaration: $1 = $v (want $2)"; r=1; fi; }
+pchk 'builtins.attrNames all' '["prowlarr"]'
+pchk 'd.applications' '[{"fields":{"baseUrl":"http://192.168.15.5:7878","prowlarrUrl":"http://192.168.15.1:9696"},"implementation":"Radarr","name":"Radarr","secretFields":{"apiKey":"/run/secrets/radarr_api_key"},"syncLevel":"fullSync","tags":[]},{"fields":{"baseUrl":"http://192.168.15.5:8989","prowlarrUrl":"http://192.168.15.1:9696"},"implementation":"Sonarr","name":"Sonarr","secretFields":{"apiKey":"/run/secrets/sonarr_api_key"},"syncLevel":"fullSync","tags":[]}]'
+
+chk services.restic.backups.drive.paths '["/home","/var/lib"]'
+exit $r

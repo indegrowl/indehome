@@ -8,8 +8,9 @@
 # Prowlarr keeps indexers, tags, proxies and its login in its own database, which Nix can't
 # template. So prowlarr-setup.service (pkgs/arr-setup.py) runs after every Prowlarr start and
 # makes it match indehome.arrSetup.declaration: the login (`admin`, the owner's password), the
-# FlareSolverr proxy with tag `flaresolverr`, and six indexers. It only creates or corrects what is
-# declared; indexers added by hand in the web page are left alone, and nothing is ever deleted.
+# FlareSolverr proxy with tag `flaresolverr`, six indexers, and the Radarr and Sonarr applications
+# (declared in modules/arr.nix). It only creates or corrects what is declared; indexers added by
+# hand in the web page are left alone, and nothing is ever deleted.
 #
 # Secrets (secrets.yml): the API key reaches Prowlarr through an environment file rendered by sops
 # (PROWLARR__AUTH__APIKEY), never the Nix store; the setup service reads the API key, the login
@@ -70,8 +71,9 @@ in
     type = lib.types.attrsOf lib.types.anything;
     default = { };
     description = ''
-      What pkgs/arr-setup.py applies, keyed by app (`prowlarr`, later `radarr`, ...); modules add
-      to it. Secrets appear only as file paths. Rendered to JSON in the Nix store.
+      What pkgs/arr-setup.py applies, keyed by app (`prowlarr`, `radarr`, `sonarr`); modules add
+      to it (modules/arr.nix adds Prowlarr's `applications`). Each setup service renders only its
+      own app. Secrets appear only as file paths. Rendered to JSON in the Nix store.
     '';
   };
 

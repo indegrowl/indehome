@@ -15,6 +15,7 @@
     ../../modules/surfshark.nix
     ../../modules/qbittorrent.nix
     ../../modules/prowlarr.nix
+    ../../modules/arr.nix
   ];
 
   # The VPS's WireGuard public key (public; from /etc/wireguard/vps.pub on the VPS).
