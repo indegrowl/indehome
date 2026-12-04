@@ -58,6 +58,15 @@ class WhatsAppTests(unittest.TestCase):
         d = self.m(1, "K21").media
         self.assertEqual((d.kind, d.name, d.size), ("file", "SECRET-d.pdf", 6))
 
+    def test_caption_from_text_data_and_paths_stay_inside(self):
+        m = self.m(2, "K27")
+        self.assertEqual((m.text, m.media.missing), ("SECRET-td-cap", None))
+        m = self.m(2, "K28")
+        self.assertEqual((m.text, m.media.missing), ("SECRET-td-gone", "deleted"))
+        for key in ("K29", "K30"):
+            md = self.m(2, key).media
+            self.assertEqual((md.path, md.missing, md.size), (None, "deleted", None))
+
     def test_voice_vs_audio(self):
         v = self.m(1, "K8").media
         self.assertEqual((v.kind, v.duration_ms), ("voice", 5000))
@@ -98,13 +107,16 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual(st["skipped"], {"15": 1, "7": 1, "99": 1, "0": 1})
         self.assertEqual(st["view_once"], 3)
         self.assertEqual(st["kinds"]["call"], 2)
-        self.assertEqual(st["media_bytes"], 3 + 4 + 6 + 3 + 6)
+        self.assertEqual(st["media_bytes"], 3 + 4 + 6 + 3 + 6 + 3)
         self.assertNotIn("SECRET", repr(st))
 
     def test_unknown_chat_is_an_error(self):
         with self.assertRaises(ValueError) as cm:
             list(read_whatsapp(self.db, self.root, [self.chats[0], "SECRET-typo@s.whatsapp.net"]))
         self.assertEqual(str(cm.exception), "whatsapp chat 2 not found")
+        with self.assertRaises(ValueError) as cm:
+            list(read_whatsapp(self.db, self.root, [self.chats[0], self.chats[0]]))
+        self.assertEqual(str(cm.exception), "whatsapp chat 2 listed twice")
         with self.assertRaises(ValueError):
             whatsapp_stats(self.db, self.root, ["SECRET-typo@s.whatsapp.net"])
 
@@ -114,7 +126,7 @@ class WhatsAppTests(unittest.TestCase):
         whatsapp_stats(self.db, self.root, self.chats)
         self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), h)
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()),
-                         ["WhatsApp", "msgstore.db"])
+                         ["SECRET-outside.jpg", "WhatsApp", "msgstore.db"])
 
 
 if __name__ == "__main__":

@@ -157,6 +157,8 @@ def make_msgstore(path: Path, media_root: Path) -> list[str]:
         p = media_root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
+    outside = media_root.parent / "SECRET-outside.jpg"
+    outside.write_bytes(b"outside")
     db = sqlite3.connect(path)
     db.executescript(_WA_SCHEMA)
     for i, j in enumerate(WA_JIDS, 1):
@@ -238,6 +240,15 @@ def make_msgstore(path: Path, media_root: Path) -> list[str]:
     msg(25, 2, 1, "K25", 5070, 0, "SECRET-in-chat-2")
     db.execute("INSERT INTO message_quoted (message_row_id, chat_row_id,"
                " parent_message_chat_row_id, key_id) VALUES (25,2,2,'K3')")
+    # captions in text_data (new schema), escaping paths
+    msg(27, 2, 0, "K27", 5080, 1, "SECRET-td-cap")
+    media(27, 2, "Media/WhatsApp Images/SECRET-a.jpg", "image/jpeg")
+    msg(28, 2, 0, "K28", 5090, 1, "SECRET-td-gone")
+    media(28, 2, None, "image/jpeg")
+    msg(29, 2, 0, "K29", 5095, 1)
+    media(29, 2, str(outside), "image/jpeg")
+    msg(30, 2, 0, "K30", 5096, 1)
+    media(30, 2, "../SECRET-outside.jpg", "image/jpeg")
     # out of order against sort_id: later _id, earlier time
     msg(26, 2, 0, "K26", 4000, 0, "SECRET-early")
     db.commit()

@@ -44,6 +44,8 @@ class _Data:
                             " WHERE jid.raw_string = ?", (j,)).fetchone()
             if row is None:
                 raise ValueError(f"whatsapp chat {n} not found")
+            if row[0] in self.chat_n:
+                raise ValueError(f"whatsapp chat {n} listed twice")
             self.chat_n[row[0]] = n
         ids = ",".join(map(str, self.chat_n)) or "NULL"
         sel = f"message_row_id IN (SELECT _id FROM message WHERE chat_row_id IN ({ids}))"
@@ -90,8 +92,9 @@ def _media(typ: int, row, media_root: Path) -> Media:
         kind = "voice"
     path, size, missing = None, None, "deleted"
     if path_rel:
-        p = Path(media_root) / path_rel
-        if p.is_file():
+        root = Path(media_root).resolve()
+        p = (root / path_rel).resolve()
+        if p.is_relative_to(root) and p.is_file():
             path, size, missing = p, p.stat().st_size, None
     return Media(kind=kind, path=path, mimetype=mime, name=name or None, size=size,
                  width=w, height=h, duration_ms=None if dur is None else int(dur) * 1000,
@@ -111,7 +114,8 @@ def _convert(r, d: _Data, media_root: Path):
     text = text or ""
     if typ in _MEDIA_TYPES or typ in _VIEW_ONCE:
         row = d.media.get(mid, (None,) * 7)
-        media, text, kind = _media(typ, row, media_root), row[6] or "", "media"
+        media, kind = _media(typ, row, media_root), "media"
+        text = text or row[6] or ""
     elif typ == 90:
         c = d.call.get(mid)
         if c is None:
