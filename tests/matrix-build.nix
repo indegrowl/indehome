@@ -465,7 +465,8 @@ pkgs.testers.runNixOSTest {
         build.succeed("rm -f /work/state.sqlite")
         build.succeed(f"(umask 077; echo {AS} > /work/as_token)")
         expected = json.loads(capture(build, "${pkgs.python3}/bin/python3 ${fixtureRunner} /src /work")[1])
-        assert len(expected) > 40 and len({e["id"] for e in expected}) == len(expected), len(expected)
+        # The fixtures' totals, pinned: a reader change can't shift what the room is checked against.
+        assert len(expected) == 49 and len({e["id"] for e in expected}) == len(expected), len(expected)
         cursor = build.succeed("journalctl -n 1 --show-cursor | sed -n 's/^-- cursor: //p'").strip()
         build.succeed("systemctl start matrix-synapse.service")
         build_up()
@@ -534,7 +535,7 @@ pkgs.testers.runNixOSTest {
             assert code == 404, f"{me}: mute rule left: {code}"
 
     with subtest("moved_import_on_laptop"):
-        journal = build.succeed(f"journalctl -u matrix-synapse.service --after-cursor={shlex.quote(cursor)}")
+        journal = build.succeed(f"journalctl --all -u matrix-synapse.service --after-cursor={shlex.quote(cursor)}")
         assert "/_matrix/media/v3/upload" in journal, "no upload in Synapse's access log"
         assert "filename=" not in journal, "an upload named its file"
         rc, _ = capture(build, "matrix-build-dump")
@@ -569,11 +570,25 @@ pkgs.testers.runNixOSTest {
         assert vis["content"]["history_visibility"] == "shared"
         members = {e["state_key"]: e["content"]["membership"] for e in state if e["type"] == "m.room.member"}
         assert members == {ind: "join", lun: "join"}, members
+        pl = [e for e in state if e["type"] == "m.room.power_levels"][0]["content"]
+        version = create["content"].get("room_version")
+        # trusted_private_chat: both accounts at the top. In room version 12 (Synapse's default)
+        # that means both are creators (the sender and additional_creators), above every power
+        # level and never listed in users; before it, both at 100.
+        if version == "12":
+            assert create["content"].get("additional_creators") == [lun], "lunastixx is not a creator"
+            assert not {ind, lun} & set(pl.get("users", {})), "a creator is listed in the power levels"
+        else:
+            assert pl["users"].get(ind) == 100 and pl["users"].get(lun) == 100, "not both at power 100"
         assert [e for e in state if e["type"] == "m.room.member" and e["state_key"] == lun][0]["sender"] == lun
 
         # Every fixture message, as each account sees it.
         evs = timeline(tok["bhavana"], room_i)
-        assert len(evs) == len(timeline(tok["owner"], room_i))
+        assert [e["event_id"] for e in evs] == [e["event_id"] for e in timeline(tok["owner"], room_i)], "the accounts see different timelines"
+        invites = [e for e in evs if e["type"] == "m.room.member" and e["state_key"] == lun
+                   and e["content"].get("membership") == "invite"]
+        assert len(invites) == 1 and invites[0]["sender"] == ind, f"{lun}: invites {len(invites)}"
+        assert invites[0]["content"].get("is_direct") is True, f"{lun}: the invite is not is_direct"
         by = {}
         for e in evs:
             t = e.get("content", {}).get("org.indehome.import")
@@ -625,9 +640,9 @@ pkgs.testers.runNixOSTest {
             if m["kind"] == "call":
                 assert c["msgtype"] == "m.notice" and c["body"].startswith(("📞", "📹")), f"{m['id']}: call notice"
                 n_call += 1
-        assert n_reply and n_edit and n_react and n_once and n_call, (n_reply, n_edit, n_react, n_once, n_call)
+        assert (n_reply, n_edit, n_react, n_once, n_call) == (3, 2, 2, 6, 4), (n_reply, n_edit, n_react, n_once, n_call)
         images = [m for m in expected if m["sha256"] and m["media_kind"] == "image"]
-        assert images and n_media == sum(1 for m in expected if m["sha256"]), n_media
+        assert len(images) == 3 and n_media == 16 == sum(1 for m in expected if m["sha256"]), (len(images), n_media)
         print(f"checked {len(expected)} messages: {n_reply} replies, {n_edit} edits, {n_react} reactions, "
               f"{n_media} media ({len(images)} images), {n_once} view-once, {n_call} calls")
 
@@ -655,11 +670,13 @@ pkgs.testers.runNixOSTest {
 
     with subtest("nothing_private_anywhere"):
         for node in (laptop, build):
-            node.succeed("journalctl --no-pager -o verbose | grep -q .")  # the journal is there
-            node.fail("journalctl --no-pager -o verbose | grep -aq SECRET-")
+            # --all: every field in full (without it, one with unprintable bytes is "[N bytes blob data]")
+            node.succeed("journalctl --all --no-pager -o verbose | grep -q .")  # the journal is there
+            node.fail("journalctl --all --no-pager -o verbose | grep -aq SECRET-")
         build.succeed("ls /work/*.err")
         build.fail("grep -aq SECRET- /work/*.err /work/state.sqlite")
-        laptop.fail("grep -aqs SECRET- /var/lib/matrix-move/*.err")
+        laptop.succeed("ls /var/lib/matrix-move/*.err")
+        laptop.fail("grep -aq SECRET- /var/lib/matrix-move/*.err")
         assert captured and not [out for out in captured if "SECRET-" in out], "an output quotes the fixtures' text"
   '';
 }
