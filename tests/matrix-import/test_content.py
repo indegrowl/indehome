@@ -68,6 +68,19 @@ class HtmlTests(unittest.TestCase):
             self.assertIsNone(whatsapp_markup_to_html(s), s)
 
 
+class MarkupEdgeTests(unittest.TestCase):
+    def test_whatsapp_urls_untouched(self):
+        self.assertIsNone(whatsapp_markup_to_html("https://x.com/_foo_/bar"))
+        self.assertEqual(
+            whatsapp_markup_to_html("*b* www.x.com/_a_/~b~ end"),
+            "<strong>b</strong> www.x.com/_a_/~b~ end")
+
+    def test_whatsapp_doubled_and_unicode_literal(self):
+        for s in ("**x**", "__init__", "café*b*", "é_i_"):
+            self.assertIsNone(whatsapp_markup_to_html(s), s)
+        self.assertEqual(whatsapp_markup_to_html("(*b*)"), "(<strong>b</strong>)")
+
+
 class ContentTests(unittest.TestCase):
     def test_text_plain_and_html(self):
         _, c = message_event(msg(), None, None)
@@ -122,6 +135,15 @@ class ContentTests(unittest.TestCase):
             _, c = message_event(msg(kind="media", text="cap", media=md), None, None)
             self.assertEqual(c["body"], text + "\ncap")
 
+    def test_view_once_other_kinds(self):
+        for kind, text in (("voice", "🔒 View-once voice message"),
+                           ("audio", "🔒 View-once voice message"),
+                           ("file", "📎 File not available"),
+                           ("sticker", "📎 File not available")):
+            _, c = message_event(msg(kind="media", text="",
+                                     media=media(kind, missing="view_once")), None, None)
+            self.assertEqual(c["body"], text)
+
     def test_call_texts(self):
         def call(**kw):
             d = {"video": False, "duration_s": 0, "missed": False}
@@ -171,6 +193,13 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(c["m.new_content"]["url"], MXC)
         self.assertEqual(c["m.new_content"]["filename"], "a.jpg")
         self.assertEqual(c["body"], "* new cap")
+
+    def test_media_edit_fallback_is_text(self):
+        m = msg(kind="media", text="cap", media=media())
+        c = edit_content(m, "$o", MXC)
+        self.assertEqual((c["msgtype"], c["body"]), ("m.text", "* cap"))
+        self.assertNotIn("url", c)
+        self.assertEqual(c["m.new_content"]["msgtype"], "m.image")
 
     def test_tag_present(self):
         m = msg()

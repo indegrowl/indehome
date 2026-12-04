@@ -41,8 +41,16 @@ def telegram_entities_to_html(entities: list[dict]) -> str | None:
 
 
 _WA_CODE = re.compile(r"```(.+?)```", re.S)
-_WA_SPAN = re.compile(
-    r"(?<![A-Za-z0-9])([*_~])(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])")
+_WA_MARKERS = "*_~"
+
+
+def _span_alt(c: str) -> str:
+    e = re.escape(c)
+    return (rf"(?<![^\W_]|{e}){e}(?![\s{e}])(.+?)(?<![\s{e}]){e}(?![^\W_]|{e})")
+
+
+_WA_SPAN = re.compile("|".join(_span_alt(c) for c in _WA_MARKERS))
+_WA_URL = re.compile(r"(?:\S+://|www\.)\S+")
 _WA_TAG = {"*": "strong", "_": "em", "~": "del"}
 
 
@@ -50,8 +58,8 @@ def _wa_spans(s: str) -> tuple[str, bool]:
     """Escaped output for one non-code run, and whether any markup matched."""
     out, pos, found = [], 0, False
     for mt in _WA_SPAN.finditer(s):
-        inner, _ = _wa_spans(mt.group(2))
-        tg = _WA_TAG[mt.group(1)]
+        inner, _ = _wa_spans(mt.group(mt.lastindex))
+        tg = _WA_TAG[_WA_MARKERS[mt.lastindex - 1]]
         out.append(_esc(s[pos:mt.start()]))
         out.append(f"<{tg}>{inner}</{tg}>")
         pos, found = mt.end(), True
@@ -59,13 +67,26 @@ def _wa_spans(s: str) -> tuple[str, bool]:
     return "".join(out), found
 
 
+def _wa_masked(s: str) -> tuple[str, bool]:
+    """Like _wa_spans, but leaves URL runs untouched."""
+    urls: list[str] = []
+
+    def hide(mt):
+        urls.append(mt.group(0))
+        return chr(0xE000 + len(urls) - 1)
+    out, found = _wa_spans(_WA_URL.sub(hide, s))
+    for i, u in enumerate(urls):
+        out = out.replace(chr(0xE000 + i), _esc(u))
+    return out, found
+
+
 def whatsapp_markup_to_html(text: str) -> str | None:
     out, pos, found = [], 0, False
     for mt in _WA_CODE.finditer(text):
-        seg, f = _wa_spans(text[pos:mt.start()])
+        seg, f = _wa_masked(text[pos:mt.start()])
         out += [seg, f"<code>{_esc(mt.group(1))}</code>"]
         pos, found = mt.end(), True
-    seg, f = _wa_spans(text[pos:])
+    seg, f = _wa_masked(text[pos:])
     out.append(seg)
     return "".join(out) if (found or f) else None
 
@@ -82,7 +103,13 @@ def _minutes(secs: int) -> str:
 def _placeholder(m: Message) -> str:
     md = m.media
     if md.missing == "view_once":
-        return "🔒 View-once video" if md.kind == "video" else "🔒 View-once photo"
+        if md.kind == "video":
+            return "🔒 View-once video"
+        if md.kind == "image":
+            return "🔒 View-once photo"
+        if md.kind in ("voice", "audio"):
+            return "🔒 View-once voice message"
+        return "📎 File not available"
     return {"image": "📷 Photo not available",
             "video": "🎥 Video not available",
             "voice": "🎤 Voice message not available"
@@ -166,7 +193,7 @@ def message_event(m: Message, mxc: str | None,
 def edit_content(m: Message, original_event: str,
                  mxc: str | None = None) -> dict:
     _, new = _content(m, mxc)
-    c = {"msgtype": new["msgtype"], "body": "* " + new["body"],
+    c = {"msgtype": "m.text", "body": "* " + new["body"],
          "m.new_content": new,
          "m.relates_to": {"rel_type": "m.replace", "event_id": original_event}}
     if "formatted_body" in new:
