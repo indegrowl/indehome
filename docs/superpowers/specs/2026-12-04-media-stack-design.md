@@ -32,7 +32,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 
 - Caddy on the VPS serves the two public names with ordinary Let's Encrypt certificates and passes traffic through the WireGuard tunnel to `10.77.0.2`. The laptop accepts Jellyfin's and Seerr's ports only from `10.77.0.1`, admin ports only from `192.168.1.0/24`. **(proposal)**
 - **The domain is `indegrowl.com` for now, to be replaced by a cheaper domain later. (owner)** It is one value in the config, kept in `secrets.yml`. Nothing is served on it today. Accepted consequence: the public names reveal the VPS's IP.
-- The VPS is hardened in step 7, when it starts facing the internet: SSH keys only, firewall allowing only 80, 443, UDP 51820 and Tailscale. **(proposal, owner said "fine")**
+- The VPS is hardened in step 7, when it starts facing the internet: SSH keys only, firewall allowing only 80, 443, UDP 51820 and Tailscale. **(proposal, owner said "fine")** **Superseded 2026-12-04:** Caddy and the hardening move to Matrix stage 1 ([2026-12-04-matrix-design.md](2026-12-04-matrix-design.md)), and the VPS keeps SSH password login (owner).
 - Away from home the admin pages are unreachable; SSH through the VPS still works for repairs.
 
 ### Declared vs restored (owner: declared; split: proposal)
@@ -78,7 +78,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 | **4. Radarr + the setup step** | First declared wiring (qBittorrent, Prowlarr, root folder), Recyclarr quality rules, the VM test | VM test passes; a freely licensed Blender film downloads and is hardlinked into `movies/` |
 | **5. Sonarr** | Same pattern as Radarr | a freely licensed episode is imported into `tv/` |
 | **6. Jellyfin on the LAN** | Movies, Shows and Music libraries; owner's admin account; Quick Sync transcoding (UHD 620) | plays on a phone at home, transcoding on the GPU |
-| **7. Jellyfin on the internet** | Caddy on the VPS for `jellyfin.indegrowl.com` through the tunnel; VPS hardening | plays on mobile data over HTTPS |
+| **7. Jellyfin on the internet** | Add `jellyfin.indegrowl.com` to the VPS's Caddy (set up in Matrix stage 1) | plays on mobile data over HTTPS |
 
 ### After Jellyfin
 

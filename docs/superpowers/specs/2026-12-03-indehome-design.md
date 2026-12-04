@@ -19,7 +19,7 @@ Work happens in phases. **Phase 1, the core system, is the only one being planne
 |---|---|---|
 | 1. Core system | NixOS on the internal SSD, LAN and tunnel access, security, headless laptop, backups of what exists | Approved, planning |
 | 2. External storage | 2-bay USB enclosure, layout, backups of the data on it | Later |
-| 3. Services | *arr stack, Jellyfin, Immich (a6700 photo dumps), Outline, Minecraft, Home Assistant (container, for HACS) | Later; earlier discussion recorded under "Later phases" |
+| 3. Services | *arr stack, Jellyfin, Immich (a6700 photo dumps), Outline, Home Assistant (container, for HACS) | Later; earlier discussion recorded under "Later phases" |
 
 The media stack (*arr, Jellyfin, Seerr, music) started on 2026-12-04, ahead of phase 2, on a capped image on the SSD: roadmap in [2026-12-04-media-stack-design.md](2026-12-04-media-stack-design.md).
 
@@ -66,7 +66,7 @@ The media stack (*arr, Jellyfin, Seerr, music) started on 2026-12-04, ahead of p
 The owner switched to a different laptop. Facts read from it over SSH (`home@192.168.1.5`):
 - **ASUS ZenBook 14 UX434FL**, BIOS UX434FL.305 (2021), UEFI, Secure Boot off, TPM2 present.
 - **Intel Core i5-8265U** (4 cores / 8 threads, 15 W), Intel UHD 620 graphics (Quick Sync: H.264/HEVC decode and encode, no AV1): this is what Jellyfin uses for hardware transcoding. The NVIDIA MX250 is **switched off completely (owner)** (no driver, PCI device removed at boot): it has no hardware video encoder, newer NVIDIA drivers have dropped its generation, and it costs power and heat in a thin laptop.
-- **8 GB RAM** (soldered on this model). Tight for every planned service at once: phase 3 needs memory limits and choices (Immich machine learning, Minecraft and Postgres are the big ones). zram swap on.
+- **8 GB RAM** (soldered on this model). Tight for every planned service at once: phase 3 needs memory limits and choices (Immich machine learning and Postgres are the big ones; Minecraft was dropped on 2026-12-04, owner). zram swap on.
 - **One NVMe SSD, 512 GB** (WD SN520).
 - **Wi-Fi only** (Intel, `wlo1`); this model has no Ethernet port. **Wi-Fi until a USB Ethernet adapter arrives, then wired. (owner)** The Wi-Fi password goes into `secrets.yml`; the existing NetworkManager connection is kept until then so remote access never drops.
 - **Battery: 67% of design capacity left, 546 cycles.** Linux supports a charge limit on it (`charge_control_end_threshold`, ASUS driver), currently 100.
