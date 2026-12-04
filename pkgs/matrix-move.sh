@@ -5,11 +5,20 @@
 #   matrix-move snapshot         stop Synapse; dump its database, copy the signing key and list the
 #                                media files into $DIR. Synapse stays stopped (the freeze).
 #   matrix-move apply BUILD_DIR  BUILD_DIR/build.dump replaces the database, BUILD_DIR/media_store/
-#                                is added to the media store, Synapse starts. Needs a snapshot and
-#                                Synapse stopped; a failed restore leaves Synapse stopped.
-#   matrix-move rollback         stop Synapse, restore the snapshot, start Synapse.
+#                                is added to the media store, Synapse starts. Needs the freeze, and
+#                                the build of this very snapshot (BUILD_DIR/snapshot.id equal to
+#                                $DIR/snapshot.id); a failed restore leaves Synapse stopped.
+#   matrix-move rollback         stop Synapse, restore the snapshot, start Synapse. Needs an apply
+#                                (applied) or the freeze (frozen).
 #   matrix-move thaw             end the freeze without a restore (the build was abandoned): start
-#                                Synapse on the database the snapshot was taken from.
+#                                Synapse on the database the snapshot was taken from, and retire the
+#                                snapshot (snapshot.dump and snapshot.id renamed *.retired-<UTC
+#                                time>): Synapse runs on, so it is stale and can never be applied
+#                                over or rolled back to.
+# snapshot.id is the sha256 of snapshot.dump. The owner copies snapshot.dump and snapshot.id to
+# the desktop's work folder; the build VM restores only a dump that matches its ID, and its dump
+# leaves the ID next to build.dump. So a build applies only over the snapshot it was built from,
+# and only while the freeze has held since then: nothing sent on the laptop is overwritten.
 # Markers in $DIR, each one keeping something from happening:
 #   frozen     snapshot creates it before stopping Synapse; Synapse can't start while it is there
 #              (the unit's ConditionPathExists in modules/matrix.nix): no reboot, switch, secret's
@@ -74,6 +83,9 @@ snapshot() {
   install -d -m 0700 "$DIR"
   # The freeze: from here nothing starts Synapse until apply, rollback or thaw.
   : > "$DIR/frozen"
+  trap 'log "snapshot failed; Synapse stays stopped (the freeze holds): run '"'"'matrix-move thaw'"'"' to bring it back, or snapshot again"' EXIT
+  # The old ID goes first: until the new dump and its ID are complete, nothing matches.
+  rm -f "$DIR/snapshot.id"
   log "stopping Synapse (it stays stopped until apply, rollback or thaw)"
   systemctl stop matrix-synapse
   local size
@@ -82,18 +94,26 @@ snapshot() {
   log "dumping database $DB (about $size bytes)"
   as_postgres pg_dump -Fc -Z0 "$DB" | pv -f -s "$size" > "$DIR/snapshot.dump.new"
   mv "$DIR/snapshot.dump.new" "$DIR/snapshot.dump"
+  sha256sum < "$DIR/snapshot.dump" | cut -d' ' -f1 > "$DIR/snapshot.id.new"
+  mv "$DIR/snapshot.id.new" "$DIR/snapshot.id"
   install -m 0600 "$KEY" "$DIR/signing.key"
   if [ -d "$MEDIA" ]; then
     (cd "$MEDIA" && find . -type f -printf '%P\n' | LC_ALL=C sort) > "$DIR/media.list"
   else
     : > "$DIR/media.list"
   fi
-  log "snapshot written to $DIR ($(wc -l < "$DIR/media.list") media files listed)"
+  trap - EXIT
+  log "snapshot written to $DIR ($(wc -l < "$DIR/media.list") media files listed), id $(cat "$DIR/snapshot.id")"
 }
 
 apply() {
   local build=$1
-  [ -s "$DIR/snapshot.dump" ] || die "no snapshot in $DIR: run 'matrix-move snapshot' first"
+  [ -s "$DIR/snapshot.dump" ] && [ -s "$DIR/snapshot.id" ] || die "no snapshot in $DIR: run 'matrix-move snapshot' first"
+  # Since the snapshot, Synapse may have run (thaw): what was sent then, apply would overwrite.
+  [ -e "$DIR/frozen" ] || die "the freeze is not held ($DIR/frozen is missing): nothing to apply over; snapshot again and build from that"
+  [ -s "$build/snapshot.id" ] || die "$build/snapshot.id is missing: the build must carry the ID of the snapshot it was built from"
+  [ "$(cat "$build/snapshot.id")" = "$(cat "$DIR/snapshot.id")" ] \
+    || die "$build/snapshot.id is not this snapshot's ($DIR/snapshot.id): that build is of another snapshot"
   if systemctl is-active --quiet matrix-synapse; then die "Synapse is running: run 'matrix-move snapshot' first"; fi
   [ -d "$build/media_store" ] || die "$build/media_store is missing"
   pg_restore --list "$build/build.dump" > /dev/null || die "$build/build.dump is not a readable dump"
@@ -113,6 +133,8 @@ apply() {
 
 rollback() {
   [ -s "$DIR/snapshot.dump" ] || die "no snapshot in $DIR"
+  # Without an apply or the freeze, Synapse ran on after the snapshot: it is stale.
+  [ -e "$DIR/applied" ] || [ -e "$DIR/frozen" ] || die "nothing to roll back: no build is applied and the freeze is not held"
   log "stopping Synapse"
   systemctl stop matrix-synapse
   restore "$DIR/snapshot.dump" || die "rollback restore failed; Synapse stays stopped"
@@ -125,8 +147,14 @@ rollback() {
 thaw() {
   [ ! -e "$DIR/restoring" ] || die "a restore did not complete; run 'matrix-move rollback'"
   [ ! -e "$DIR/applied" ] || die "a build is applied; run 'matrix-move rollback'"
+  local ts f
+  ts=$(date -u +%Y%m%dT%H%M%SZ)
+  # Synapse runs on from here: the snapshot goes stale, so no apply or rollback may use it.
+  for f in snapshot.dump snapshot.id; do
+    [ ! -e "$DIR/$f" ] || mv "$DIR/$f" "$DIR/$f.retired-$ts"
+  done
   rm -f "$DIR/frozen"
-  log "starting Synapse (the freeze is over; the snapshot stays in $DIR)"
+  log "starting Synapse (the freeze is over; the snapshot is retired as *.retired-$ts)"
   systemctl start matrix-synapse
 }
 

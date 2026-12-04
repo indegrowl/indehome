@@ -82,6 +82,7 @@ check prepare_restores_public_key '[ $rc -eq 0 ] && [ "$(sha256sum < "$T/work/ss
 setup lostdisk
 MATRIX_SERVER_NAME=matrix.home.test bash "$SCRIPT" prepare >/dev/null 2>&1
 echo key > "$T/work/signing.key"; echo dump > "$T/work/snapshot.dump"; echo started > "$T/work/state.sqlite"; : > "$LOG"
+sha256sum < "$T/work/snapshot.dump" | cut -d" " -f1 > "$T/work/snapshot.id"
 out=$(bash "$SCRIPT" start 2>&1); rc=$?
 check start_refuses_state_without_disk '[ $rc -ne 0 ] && grep -q "fresh work folder" <<<"$out" && ! grep -q "^podman run" $LOG'
 out=$(MATRIX_BUILD_ALLOW_EMPTY=1 bash "$SCRIPT" start 2>&1); rc=$?
@@ -119,6 +120,14 @@ bash "$SCRIPT" stop >/dev/null 2>&1
 setup run
 MATRIX_SERVER_NAME=matrix.home.test bash "$SCRIPT" prepare >/dev/null 2>&1
 echo key > "$T/work/signing.key"; echo dump > "$T/work/snapshot.dump"; : > "$T/work/allow-empty"; : > "$LOG"
+# The snapshot's ID (matrix-move snapshot writes it next to the dump) comes along: the VM restores
+# only a dump that matches it, and its dump leaves it next to build.dump for matrix-move apply.
+out=$(bash "$SCRIPT" start 2>&1); rc=$?
+check start_needs_snapshot_id '[ $rc -ne 0 ] && grep -q snapshot.id <<<"$out" && ! grep -q "^podman run" $LOG'
+echo 0000 > "$T/work/snapshot.id"
+out=$(bash "$SCRIPT" start 2>&1); rc=$?
+check start_refuses_snapshot_id_of_another_dump '[ $rc -ne 0 ] && grep -q snapshot.id <<<"$out" && ! grep -q "^podman run" $LOG'
+sha256sum < "$T/work/snapshot.dump" | cut -d" " -f1 > "$T/work/snapshot.id"
 out=$(bash "$SCRIPT" start 2>&1); rc=$?
 build=$(grep "^podman run .*system\.build\.vm" $LOG); vm=$(grep "^podman run -d " $LOG)
 check start_builds_then_runs '[ $rc -eq 0 ] && [ "$(grep -c "^podman run" $LOG)" = 2 ] \

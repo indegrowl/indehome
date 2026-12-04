@@ -256,7 +256,9 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("test \"$(stat -c %a /var/lib/matrix-move)\" = 700")
         laptop.succeed("cmp /var/lib/matrix-move/signing.key /var/lib/matrix-synapse/homeserver.signing.key")
         # To the desktop (here: the driver's shared directory).
-        laptop.succeed("mkdir -p /tmp/shared/snap && cp /var/lib/matrix-move/snapshot.dump /var/lib/matrix-move/signing.key /tmp/shared/snap/")
+        # Its ID ties a build to it: the sha256 of the dump.
+        laptop.succeed("test \"$(cat /var/lib/matrix-move/snapshot.id)\" = \"$(sha256sum < /var/lib/matrix-move/snapshot.dump | cut -d' ' -f1)\"")
+        laptop.succeed("mkdir -p /tmp/shared/snap && cp /var/lib/matrix-move/snapshot.dump /var/lib/matrix-move/snapshot.id /var/lib/matrix-move/signing.key /tmp/shared/snap/")
 
     with subtest("failed_restore_keeps_synapse_down"):
         build.wait_for_unit("multi-user.target")
@@ -272,8 +274,16 @@ pkgs.testers.runNixOSTest {
             "install -m 0600 ${registration} /work/registration.yaml",
             "mkdir -p /work/media_store_seed/local_content/se/ed && echo seed > /work/media_store_seed/local_content/se/ed/file",
         )
-        # A truncated snapshot: the restore fails, its messages stay in /work, Synapse stays down.
+        # A snapshot.id that is not the dump's: nothing is restored.
+        build.succeed("install -m 0600 /tmp/shared/snap/snapshot.dump /work/snapshot.dump && echo 0000 > /work/snapshot.id")
+        build.fail("systemctl start matrix-build-db.service")
+        build.succeed("journalctl -u matrix-build-db.service | grep -q 'snapshot.id is missing or not the ID of snapshot.dump'")
+        build.fail("journalctl -u matrix-build-db.service | grep -q 'restoring snapshot.dump'")
+        build.succeed("systemctl reset-failed matrix-build-db.service")  # (these failed starts count to the start limit)
+        # A truncated snapshot (with its own ID): the restore fails, its messages stay in /work,
+        # Synapse stays down.
         build.succeed("head -c $(( $(stat -c %s /tmp/shared/snap/snapshot.dump) / 2 )) /tmp/shared/snap/snapshot.dump > /work/snapshot.dump")
+        build.succeed("sha256sum < /work/snapshot.dump | cut -d' ' -f1 > /work/snapshot.id")
         build.fail("systemctl start matrix-build-db.service")
         build.succeed("journalctl -u matrix-build-db.service | grep -q 'pg_restore failed; its messages are in /work/restore.err'")
         build.succeed("test -s /work/restore.err && test \"$(stat -c %a /work/restore.err)\" = 600")
@@ -282,7 +292,7 @@ pkgs.testers.runNixOSTest {
         build.fail("systemctl is-active matrix-synapse.service")
         # An import's progress in the work folder and a disk that never restored: never drop or
         # restore under it (here with a good snapshot), Synapse stays down.
-        build.succeed("install -m 0600 /tmp/shared/snap/snapshot.dump /work/snapshot.dump && echo started > /work/state.sqlite")
+        build.succeed("install -m 0600 /tmp/shared/snap/snapshot.dump /tmp/shared/snap/snapshot.id /work/ && echo started > /work/state.sqlite")
         build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump' > /tmp/restores")
         build.fail("systemctl start matrix-build-db.service")
         build.succeed("journalctl -u matrix-build-db.service | grep -q 'refusing to replace the database'")
@@ -301,7 +311,7 @@ pkgs.testers.runNixOSTest {
         # state.sqlite in the work folder) keeps the database.
         build.succeed("echo started > /work/state.sqlite")
         before = build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump'").strip()
-        build.succeed("systemctl restart matrix-build-db.service matrix-synapse.service")
+        build.succeed("systemctl reset-failed matrix-build-db.service; systemctl restart matrix-build-db.service matrix-synapse.service")
         build.wait_until_succeeds(f"curl -fsS {HS}/_matrix/client/versions", timeout=timedelta(seconds=90))
         n = build.succeed("journalctl -u matrix-build-db.service | grep -c 'restoring snapshot.dump'").strip()
         assert n == before, f"restored again: {before} -> {n}"
@@ -353,9 +363,10 @@ pkgs.testers.runNixOSTest {
         build.succeed("test -z \"$(find /work ! -user root)\"")
         build.succeed(
             "mkdir -p /tmp/shared/build",
-            "cp /work/build.dump /tmp/shared/build/",
+            "cp /work/build.dump /work/snapshot.id /tmp/shared/build/",
             "cp -r /work/media_store /tmp/shared/build/",  # (-r: the shared dir cannot take ownership)
         )
+        build.succeed("cmp /tmp/shared/build/snapshot.id /tmp/shared/snap/snapshot.id")  # built on that snapshot
         build.succeed("test -s /tmp/shared/build/media_store/local_content/se/ed/file")  # the seed
         build.succeed("test \"$(find /tmp/shared/build/media_store -type f | wc -l)\" -ge 2")  # and the upload
 
@@ -435,6 +446,14 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("matrix-move thaw 2>/dev/null")
         laptop.succeed("test ! -e /var/lib/matrix-move/frozen")
         laptop.succeed("systemctl is-active matrix-synapse.service")
+        # Synapse ran on: the snapshot is retired, and nothing applies over or rolls back to it.
+        laptop.succeed("test ! -e /var/lib/matrix-move/snapshot.dump -a ! -e /var/lib/matrix-move/snapshot.id")
+        laptop.succeed("ls /var/lib/matrix-move | grep -q '^snapshot.dump.retired-'")
+        laptop.succeed("systemctl stop matrix-synapse.service")
+        laptop.fail("matrix-move apply /tmp/shared/build")
+        laptop.fail("matrix-move rollback")
+        laptop.succeed("test ! -e /var/lib/matrix-move/applied -a ! -e /var/lib/matrix-move/restoring")
+        laptop.succeed("systemctl start matrix-synapse.service")
         laptop_up()
 
     # The importer end to end (pkgs/matrix-import), against this real Synapse and then MAS.
@@ -477,10 +496,19 @@ pkgs.testers.runNixOSTest {
             frm = page["end"]
 
     with subtest("build_imports_fixtures"):
-        # The laptop freezes again (this move's way back). The build's disk keeps the first
-        # snapshot it restored (the restore runs once per disk), as the real build does.
+        # The laptop freezes again (this move's way back), and the build starts from this new
+        # snapshot (as a fresh disk would: the restore runs once per disk): matrix-move applies
+        # only the build of the current snapshot.
         capture(laptop, "matrix-move snapshot")
         laptop.fail("systemctl is-active matrix-synapse.service")
+        laptop.succeed("rm -rf /tmp/shared/snap2 && mkdir -p /tmp/shared/snap2 && cp /var/lib/matrix-move/snapshot.dump /var/lib/matrix-move/snapshot.id /tmp/shared/snap2/")
+        build.fail("systemctl is-active matrix-synapse.service")  # (matrix-build-dump stopped it)
+        build.succeed(
+            "install -m 0600 /tmp/shared/snap2/snapshot.dump /tmp/shared/snap2/snapshot.id /work/",
+            "rm -f /var/lib/postgresql/matrix-build-restored /var/lib/matrix-synapse/matrix-build-seeded /work/state.sqlite",
+            "systemctl reset-failed matrix-build-db.service; systemctl restart matrix-build-db.service",
+        )
+        build.succeed("test \"$(cat /var/lib/postgresql/matrix-build-restored)\" = \"$(cat /tmp/shared/snap2/snapshot.id)\"")
         # build_from_snapshot's stand-in state.sqlite ("started") is not the importer's.
         build.succeed("rm -f /work/state.sqlite")
         build.succeed(f"(umask 077; echo {AS} > /work/as_token)")
@@ -562,7 +590,7 @@ pkgs.testers.runNixOSTest {
         assert rc == 0, "matrix-build-dump failed"
         build.succeed(
             "rm -rf /tmp/shared/build && mkdir -p /tmp/shared/build",
-            "cp /work/build.dump /tmp/shared/build/ && cp -r /work/media_store /tmp/shared/build/",
+            "cp /work/build.dump /work/snapshot.id /tmp/shared/build/ && cp -r /work/media_store /tmp/shared/build/",
         )
         laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort > /tmp/media-before")
         rc, out = capture(laptop, "matrix-move apply /tmp/shared/build")

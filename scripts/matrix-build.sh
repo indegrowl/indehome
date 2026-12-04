@@ -8,7 +8,8 @@
 #   start          build the VM and start it headless in the background (QEMU's output in
 #                  WORK/vm.log), wait for SSH on 127.0.0.1:2222 and for the first boot's restore
 #                  of WORK/snapshot.dump (with its progress). Needs WORK/signing.key and
-#                  WORK/snapshot.dump (the laptop's, from matrix-move snapshot); with
+#                  WORK/snapshot.dump and WORK/snapshot.id (the laptop's, from matrix-move
+#                  snapshot; the ID must match the dump); with
 #                  MATRIX_BUILD_ALLOW_EMPTY=1 and no snapshot, Synapse starts on an empty database
 #                  (testing the VM only). It resumes an import (WORK/state.sqlite) only after a
 #                  clean shutdown (WORK/clean-shutdown, which the VM writes once Postgres has
@@ -16,7 +17,9 @@
 #                  loses writes that state.sqlite still records, and a resume would skip them.
 #   ssh [CMD...]   run CMD (or a shell) in the VM as root, e.g. `ssh matrix-import measure`.
 #   dump           stop Synapse; write WORK/build.dump and copy the media store to
-#                  WORK/media_store/ (progress and time remaining on stderr).
+#                  WORK/media_store/ (progress and time remaining on stderr). WORK/snapshot.id
+#                  (checked against the snapshot this disk restored) goes to the laptop with
+#                  them: matrix-move apply BUILD_DIR needs build.dump, media_store/, snapshot.id.
 #   stop           shut the VM down cleanly (killed after 2 minutes: an unclean stop).
 # The work folder is shared read-write at /work and the two chat sources read-only at
 # /src/telegram and /src/whatsapp; the Postgres database and Synapse's media live on the VM's disk
@@ -106,6 +109,13 @@ start() {
   fi
   [ -s "$WORK/signing.key" ] || die "$WORK/signing.key is missing (the laptop's, from matrix-move snapshot)"
   if [ -s "$WORK/snapshot.dump" ]; then
+    # The snapshot's ID ties the build to it: the VM restores only a dump matching it, and the
+    # dump leaves it next to build.dump, where matrix-move apply checks it against the laptop's.
+    [ -s "$WORK/snapshot.id" ] || die "$WORK/snapshot.id is missing (the laptop's, next to snapshot.dump)"
+    if [ ! -e "$WORK/matrix-build.qcow2" ] \
+        && [ "$(sha256sum < "$WORK/snapshot.dump" | cut -d' ' -f1)" != "$(cat "$WORK/snapshot.id")" ]; then
+      die "$WORK/snapshot.id is not the ID of $WORK/snapshot.dump: copy both from the same matrix-move snapshot"
+    fi
     rm -f "$WORK/allow-empty"
   elif [ "${MATRIX_BUILD_ALLOW_EMPTY:-0}" = 1 ]; then
     log "no snapshot.dump: Synapse starts on an empty database (testing the VM only)"

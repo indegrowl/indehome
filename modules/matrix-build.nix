@@ -12,6 +12,8 @@
 #   registration.yaml     the appservice (id matrix-import, url null)
 #   signing.key           the laptop's signing key, so every event is signed by the real server
 #   snapshot.dump         the laptop's database (matrix-move snapshot), restored on the first boot
+#   snapshot.id           its ID (sha256), from matrix-move snapshot: the restore checks it, and it
+#                         goes back to the laptop with the build (matrix-move apply checks it)
 #   media_store_seed/     the laptop's media store, copied in on the first boot
 #   ssh_key.pub           the desktop's key for root's SSH login
 #   build.dump, media_store/   the output of matrix-build-dump
@@ -33,7 +35,7 @@ let
   media = config.services.matrix-synapse.settings.media_store_path;
   pg = config.services.postgresql.package;
   progress = "/run/matrix-build-db.progress";
-  restored = "/var/lib/postgresql/matrix-build-restored"; # the snapshot is in the database
+  restored = "/var/lib/postgresql/matrix-build-restored"; # the snapshot is in the database (holds its ID)
   seeded = "/var/lib/matrix-synapse/matrix-build-seeded"; # the media seed is in the media store
 
   # The first boot's work, before Synapse: the snapshot into an empty database, the media seed into
@@ -51,6 +53,12 @@ let
         exit 1
       fi
       if [ -s ${w}/snapshot.dump ]; then
+        # The build is tied to its snapshot by the ID (matrix-move apply checks it on the laptop).
+        id=$(sha256sum < ${w}/snapshot.dump | cut -d' ' -f1)
+        if [ ! -s ${w}/snapshot.id ] || [ "$(cat ${w}/snapshot.id)" != "$id" ]; then
+          echo "${w}/snapshot.id is missing or not the ID of snapshot.dump: copy both from the same matrix-move snapshot"
+          exit 1
+        fi
         size=$(stat -c %s ${w}/snapshot.dump)
         echo "restoring snapshot.dump ($size bytes) into an empty database"
         runuser -u postgres -- dropdb --if-exists matrix-synapse
@@ -61,7 +69,7 @@ let
           echo "pg_restore failed; its messages are in ${w}/restore.err (they may quote data)"
           exit 1
         fi
-        touch ${restored}
+        echo "$id" > ${restored}
         echo "snapshot restored"
       elif [ -e ${w}/allow-empty ]; then
         echo "no snapshot.dump: Synapse starts on an empty database (testing the VM only)"
@@ -120,6 +128,14 @@ let
         WHERE c.relkind IN ('r', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
       systemctl is-active --quiet matrix-build-db.service \
         || { echo "matrix-build-dump: the first boot's restore did not succeed (journalctl -u matrix-build-db)" >&2; exit 1; }
+      # ${w}/snapshot.id goes to the laptop with the dump: it must be the snapshot this disk restored.
+      if [ -s ${restored} ]; then
+        [ "$(cat ${w}/snapshot.id 2>/dev/null)" = "$(cat ${restored})" ] \
+          || { echo "matrix-build-dump: ${w}/snapshot.id is not the ID of the snapshot this disk restored ($(cat ${restored})): put that one back" >&2; exit 1; }
+        echo "matrix-build-dump: built on snapshot $(cat ${restored}) (${w}/snapshot.id goes with the dump)" >&2
+      else
+        echo "matrix-build-dump: no snapshot was restored on this disk: matrix-move apply will refuse this build" >&2
+      fi
       echo "matrix-build-dump: stopping Synapse (start it again with: systemctl start matrix-synapse)" >&2
       systemctl stop matrix-synapse.service
       size=$(runuser -u postgres -- psql -tA -d matrix-synapse -c "$TABLES_SIZE")
