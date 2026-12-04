@@ -7,5 +7,5 @@ has services.postgresql.package.version '"18.'
 chk services.postgresql.enable true
 chk services.postgresql.initdbArgs '["--locale=C","--encoding=UTF8"]'
 chk systemd.services.postgresql.serviceConfig.MemoryMax '"384M"'
-chk indehome.postgres.dumpDatabases '[]'
+chk indehome.postgres.dumpDatabases '["matrix-synapse","matrix-authentication-service"]'  # from modules/matrix.nix
 exit $r

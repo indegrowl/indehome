@@ -1,0 +1,87 @@
+# Checks that modules/matrix.nix sets up Synapse, MAS and the accounts unit as the spec says. Run: scripts/nix.sh sh tests/matrix-options.sh
+c=.#nixosConfigurations.indehome.config
+r=0
+chk() { v=$(nix eval --json "$c.$1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1 = $v (want $2)"; r=1; fi; }
+hasnt() { v=$(nix eval --json "$c.$1" 2>/dev/null) || { echo "FAIL $1 MISSING"; r=1; return; }; if printf '%s' "$v" | grep -qF "$2"; then echo "FAIL $1 has $2"; r=1; else echo "ok   $1 lacks $2"; fi; }
+has() { if nix eval --json "$c.$1" 2>/dev/null | grep -qF "$2"; then echo "ok   $1 has $2"; else echo "FAIL $1 lacks $2"; r=1; fi; }
+# Like chk, on a function of the value: app <attr> <nix function> <want>
+app() { v=$(nix eval --json "$c.$1" --apply "$2" 2>/dev/null || echo MISSING); if [ "$v" = "$3" ]; then echo "ok   $1 ($2)"; else echo "FAIL $1 ($2) = $v (want $3)"; r=1; fi; }
+s=services.matrix-synapse
+m=services.matrix-authentication-service
+# Synapse: a stand-in server_name in the store; the real one comes from the sops-rendered file.
+chk $s.settings.server_name '"unset.invalid"'
+chk $s.extraConfigFiles '["/run/secrets/rendered/synapse-runtime.yaml"]'
+chk $s.settings.enable_registration false
+chk $s.settings.federation_domain_whitelist '[]'
+# One listener on 8008, any address (the firewall limits it to the VPS on wg0), client only.
+app $s.settings.listeners builtins.length 1
+app $s.settings.listeners 'l: (builtins.head l).port' 8008
+app $s.settings.listeners 'l: (builtins.head l).bind_addresses' '["0.0.0.0"]'
+app $s.settings.listeners 'l: (builtins.head l).x_forwarded' true
+has $s.settings.listeners '"client"'
+hasnt $s.settings.listeners federation
+chk $s.settings.database.name '"psycopg2"'
+chk systemd.services.matrix-synapse.serviceConfig.MemoryMax '"512M"'
+has services.postgresql.ensureDatabases '"matrix-synapse"'
+has services.postgresql.ensureUsers '"ensureDBOwnership":true,"name":"matrix-synapse"'
+# MAS: its own database, Synapse behind it, no sign-up, ports 8090 (web) and 8091 (health, local).
+chk $m.createDatabase true
+chk $m.settings.matrix.endpoint '"http://127.0.0.1:8008/"'
+chk $m.settings.matrix.kind '"synapse"'
+chk $m.settings.account.password_registration_enabled false
+has $m.settings.http.listeners '{"host":"0.0.0.0","port":8090}'
+has $m.settings.http.listeners '{"host":"127.0.0.1","port":8091}'
+hasnt $m.settings.http.listeners '"port":8080'
+has $m.settings.http.trusted_proxies '"10.77.0.1/32"'
+chk systemd.services.matrix-authentication-service.serviceConfig.MemoryMax '"128M"'
+has $m.settings.secrets.keys CREDENTIALS_DIRECTORY
+chk $m.extraConfigFiles '["/run/secrets/rendered/mas-runtime.yaml"]'
+chk $m.credentials '{"signing-key":"/run/secrets/mas_signing_key"}'
+# Only the VPS end of the tunnel reaches 8008 and 8090.
+has networking.firewall.extraInputRules 'iifname \"wg0\" ip saddr 10.77.0.1 tcp dport { 8008, 8090 } accept'
+hasnt networking.firewall.allowedTCPPorts 8008
+hasnt networking.firewall.allowedTCPPorts 8090
+chk indehome.postgres.dumpDatabases '["matrix-synapse","matrix-authentication-service"]'
+# Runtime config: domain and secrets only from secrets.yml.
+chk 'sops.templates."synapse-runtime.yaml".owner' '"matrix-synapse"'
+chk 'sops.templates."synapse-runtime.yaml".mode' '"0400"'
+chk indehome.matrix.synapseRuntimeConfig '"/run/secrets/rendered/synapse-runtime.yaml"'
+chk indehome.matrix.masRuntimeConfig '"/run/secrets/rendered/mas-runtime.yaml"'
+chk indehome.matrix.masSigningKeyFile '"/run/secrets/mas_signing_key"'
+chk indehome.matrix.accounts '{"indegrowl":"/run/secrets/matrix_password_indegrowl","lunastixx":"/run/secrets/matrix_password_lunastixx"}'
+has sops.secrets.matrix_domain.restartUnits matrix-synapse.service
+has sops.secrets.matrix_domain.restartUnits matrix-authentication-service.service
+has sops.secrets.matrix_mas_secret.restartUnits matrix-synapse.service
+has sops.secrets.matrix_mas_secret.restartUnits matrix-authentication-service.service
+has sops.secrets.mas_encryption_key.restartUnits matrix-authentication-service.service
+has sops.secrets.mas_signing_key.restartUnits matrix-authentication-service.service
+# The Synapse config in the (world-readable) store holds no secret and no domain.
+conf=$(nix eval --raw "$c.$s.configFile" --apply 'f: builtins.readFile f' 2>/dev/null)
+if [ -z "$conf" ]; then echo "FAIL synapse store config MISSING"; r=1
+# (upstream's empty `turn_shared_secret: ''` is allowed: no value)
+elif printf '%s\n' "$conf" | grep -i 'secret' | grep -qvE "^[a-z_]*secret[a-z_]*: ''\$"; then echo "FAIL synapse store config holds a secret"; r=1
+else echo "ok   synapse store config holds no secret"; fi
+if [ -n "$conf" ] && ! printf '%s\n' "$conf" | grep -q 'public_baseurl'; then echo "ok   synapse store config has no public_baseurl"; else echo "FAIL synapse store config has public_baseurl (or is missing)"; r=1; fi
+# The accounts unit: once MAS is up, as MAS's own (dynamic) user, passwords only as credentials.
+a=systemd.services.matrix-accounts
+chk $a.serviceConfig.Type '"oneshot"'
+chk $a.serviceConfig.RemainAfterExit true
+chk $a.serviceConfig.DynamicUser true
+chk $a.serviceConfig.User '"matrix-authentication-service"'
+chk $a.serviceConfig.ProtectProc '"invisible"'
+has $a.after matrix-authentication-service.service
+has $a.requires matrix-authentication-service.service
+has $a.wantedBy multi-user.target
+has $a.serviceConfig.LoadCredential 'password-indegrowl:/run/secrets/matrix_password_indegrowl'
+has $a.serviceConfig.LoadCredential 'password-lunastixx:/run/secrets/matrix_password_lunastixx'
+has $a.serviceConfig.LoadCredential 'config-0:/run/secrets/rendered/mas-runtime.yaml'
+has $a.serviceConfig.LoadCredential 'signing-key:/run/secrets/mas_signing_key'
+# It runs mas-cli with the same config MAS runs with (the store file it builds is MAS's own).
+masPre=$(nix eval --raw "$c.systemd.services.matrix-authentication-service.serviceConfig.ExecStartPre" --apply 'f: builtins.readFile f' 2>/dev/null)
+accStart=$(nix eval --raw "$c.$a.serviceConfig.ExecStart" --apply 'f: builtins.readFile f' 2>/dev/null)
+masCfg=$(printf '%s\n' "$masPre" | grep -o '/nix/store/[a-z0-9]*-config.yaml' | head -n1)
+if [ -n "$masCfg" ] && printf '%s\n' "$accStart" | grep -qF "$masCfg"; then echo "ok   matrix-accounts uses MAS's store config"; else echo "FAIL matrix-accounts does not use MAS's store config ($masCfg)"; r=1; fi
+for f in 'config-0' 'password-indegrowl' 'password-lunastixx'; do
+  if printf '%s\n' "$accStart" | grep -qF "\$CREDENTIALS_DIRECTORY/$f"; then echo "ok   matrix-accounts passes $f"; else echo "FAIL matrix-accounts does not pass $f"; r=1; fi
+done
+exit $r

@@ -1,0 +1,210 @@
+# Matrix chat server: Synapse (the homeserver) and Matrix Authentication Service (MAS, logins).
+# Public only through the VPS: its Caddy proxies matrix.<domain> to Synapse on 8008 and
+# account.<domain> to MAS on 8090 through the WireGuard tunnel. Both listen on 0.0.0.0, but the
+# firewall lets in only 10.77.0.1 arriving on wg0, so a tunnel restart never breaks a listener.
+# MAS's health check (8091) is on 127.0.0.1 only. No federation, no open sign-up: the two declared
+# accounts below are the only ones, created once (matrix-accounts.service, never reset).
+#
+# The domain is never in this repo or the Nix store: it is `matrix_domain` in secrets.yml, and
+# sops renders it with the shared secrets into runtime files (indehome.matrix.*RuntimeConfig)
+# that are loaded after the store config and override it. So the store's `server_name` is a
+# stand-in (unset.invalid). A wrong server_name is permanent (it is in every Matrix ID), so
+# Synapse must never run without the runtime file: it gets it with -c, and a missing file stops
+# it from starting.
+#
+# Power cut: the router goes off, so the tunnel is down and nobody reaches the server; phones
+# queue their messages and send them once it is back. The laptop itself runs on battery until
+# the clean shutdown at 10% (modules/laptop-server.nix); Postgres and Synapse stop cleanly then.
+{ config, lib, pkgs, ... }:
+let
+  cfg = config.indehome.matrix;
+  mas = config.services.matrix-authentication-service;
+  ph = config.sops.placeholder;
+  s = config.sops.secrets;
+
+  # MAS's store config, generated exactly as nixpkgs' module does (it doesn't expose the path):
+  # the same name and content give the same store path, which tests/matrix-options.sh checks.
+  pruneNulls = o:
+    if lib.isAttrs o then lib.mapAttrs (_: pruneNulls) (lib.filterAttrs (_: v: v != null) o)
+    else if lib.isList o then map pruneNulls (lib.filter (v: v != null) o)
+    else o;
+  masPruned = pruneNulls mas.settings;
+  masStoreConfig = (pkgs.formats.yaml { }).generate "config.yaml"
+    (if masPruned ? upstream_oauth2 && masPruned.upstream_oauth2 == { }
+     then removeAttrs masPruned [ "upstream_oauth2" ] else masPruned);
+
+  accountsScript = pkgs.writeShellScript "matrix-accounts" (builtins.readFile ../pkgs/matrix-accounts.sh);
+  # The same config MAS runs with: the store file with ${CREDENTIALS_DIRECTORY} filled in (the
+  # signing key path), then the runtime file. MAS migrates its database as it starts, so wait for
+  # its health check before looking at the users table.
+  accountsStart = pkgs.writeShellScript "matrix-accounts-start" ''
+    set -eu
+    ${lib.getExe' pkgs.gettext "envsubst"} '$CREDENTIALS_DIRECTORY' < ${masStoreConfig} > "$RUNTIME_DIRECTORY/config.yaml"
+    i=0
+    until ${lib.getExe pkgs.curl} -fsS -o /dev/null http://127.0.0.1:8091/health; do
+      i=$((i + 1))
+      [ "$i" -lt 60 ] || { echo "matrix-accounts: MAS not healthy after 60 s" >&2; exit 1; }
+      sleep 1
+    done
+    MAS_CONFIGS="--config $RUNTIME_DIRECTORY/config.yaml --config $CREDENTIALS_DIRECTORY/config-0" \
+      exec ${accountsScript} ${lib.concatStringsSep " " (lib.mapAttrsToList
+        (user: _: "${lib.escapeShellArg user}=\"$CREDENTIALS_DIRECTORY/password-${user}\"") cfg.accounts)}
+  '';
+in
+{
+  options.indehome.matrix = {
+    synapseRuntimeConfig = lib.mkOption {
+      type = lib.types.str;
+      default = config.sops.templates."synapse-runtime.yaml".path;
+      description = "Synapse YAML loaded after the store config: server_name, public_baseurl, the MAS block.";
+    };
+    masRuntimeConfig = lib.mkOption {
+      type = lib.types.str;
+      default = config.sops.templates."mas-runtime.yaml".path;
+      description = "MAS YAML loaded after the store config: public_base, homeserver, shared secret, encryption key.";
+    };
+    masSigningKeyFile = lib.mkOption {
+      type = lib.types.str;
+      default = s.mas_signing_key.path;
+      description = "MAS's RSA signing key (PEM).";
+    };
+    accounts = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = {
+        indegrowl = s.matrix_password_indegrowl.path;
+        lunastixx = s.matrix_password_lunastixx.path;
+      };
+      description = "Accounts created if missing: localpart to initial-password file. Never reset.";
+    };
+  };
+
+  config = {
+    services.matrix-synapse = {
+      enable = true;
+      extraConfigFiles = [ cfg.synapseRuntimeConfig ];
+      settings = {
+        server_name = "unset.invalid"; # stand-in, see the top
+        enable_registration = false;
+        federation_domain_whitelist = [ ];
+        url_preview_enabled = false;
+        max_upload_size = "100M";
+        presence.enabled = true;
+        database.name = "psycopg2";
+        listeners = [{
+          port = 8008;
+          bind_addresses = [ "0.0.0.0" ];
+          type = "http";
+          tls = false;
+          x_forwarded = true;
+          resources = [{ names = [ "client" ]; compress = true; }];
+        }];
+      };
+    };
+    systemd.services.matrix-synapse.serviceConfig.MemoryMax = "512M";
+
+    services.matrix-authentication-service = {
+      enable = true;
+      createDatabase = true;
+      extraConfigFiles = [ cfg.masRuntimeConfig ];
+      credentials.signing-key = cfg.masSigningKeyFile;
+      settings = {
+        http = {
+          public_base = "https://unset.invalid/"; # stand-in, from the runtime file
+          trusted_proxies = [ "10.77.0.1/32" ];
+          listeners = [
+            {
+              name = "web";
+              resources = map (name: { inherit name; })
+                [ "discovery" "human" "oauth" "compat" "graphql" "assets" ];
+              binds = [{ host = "0.0.0.0"; port = 8090; }];
+            }
+            {
+              name = "internal";
+              resources = [{ name = "health"; }];
+              binds = [{ host = "127.0.0.1"; port = 8091; }];
+            }
+          ];
+        };
+        matrix = {
+          kind = "synapse";
+          homeserver = "unset.invalid"; # stand-in, from the runtime file
+          endpoint = "http://127.0.0.1:8008/";
+        };
+        account.password_registration_enabled = false;
+        secrets.keys = [{ kid = "indehome-1"; key_file = "\${CREDENTIALS_DIRECTORY}/signing-key"; }];
+      };
+    };
+    systemd.services.matrix-authentication-service.serviceConfig.MemoryMax = "128M";
+
+    # Synapse's database (MAS's comes from createDatabase). C collation from modules/postgres.nix.
+    services.postgresql = {
+      ensureDatabases = [ "matrix-synapse" ];
+      ensureUsers = [{ name = "matrix-synapse"; ensureDBOwnership = true; }];
+    };
+    indehome.postgres.dumpDatabases = [ "matrix-synapse" "matrix-authentication-service" ];
+
+    networking.firewall.extraInputRules = ''
+      iifname "wg0" ip saddr 10.77.0.1 tcp dport { 8008, 8090 } accept
+    '';
+
+    sops.templates."synapse-runtime.yaml" = {
+      owner = "matrix-synapse";
+      mode = "0400";
+      content = ''
+        server_name: "${ph.matrix_domain}"
+        public_baseurl: "https://matrix.${ph.matrix_domain}/"
+        matrix_authentication_service:
+          enabled: true
+          endpoint: "http://127.0.0.1:8090/"
+          secret: "${ph.matrix_mas_secret}"
+      '';
+    };
+    # Root-owned: MAS (and matrix-accounts) read it through LoadCredential.
+    sops.templates."mas-runtime.yaml".content = ''
+      http:
+        public_base: "https://account.${ph.matrix_domain}/"
+      matrix:
+        homeserver: "${ph.matrix_domain}"
+        secret: "${ph.matrix_mas_secret}"
+      secrets:
+        encryption: "${ph.mas_encryption_key}"
+    '';
+
+    sops.secrets = {
+      matrix_domain.restartUnits = [ "matrix-synapse.service" "matrix-authentication-service.service" ];
+      matrix_mas_secret.restartUnits = [ "matrix-synapse.service" "matrix-authentication-service.service" ];
+      mas_encryption_key.restartUnits = [ "matrix-authentication-service.service" ];
+      mas_signing_key.restartUnits = [ "matrix-authentication-service.service" ];
+      matrix_password_indegrowl.restartUnits = [ "matrix-accounts.service" ];
+      matrix_password_lunastixx.restartUnits = [ "matrix-accounts.service" ];
+    };
+
+    systemd.services.matrix-accounts = {
+      description = "Create the declared Matrix accounts if missing (never resets one)";
+      after = [ "matrix-authentication-service.service" ];
+      requires = [ "matrix-authentication-service.service" ];
+      wantedBy = [ "multi-user.target" ];
+      restartTriggers = [ (builtins.toJSON cfg.accounts) ];
+      path = [ config.services.postgresql.package mas.package ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = accountsStart;
+        # MAS's own dynamic user (same name, so the same UID while MAS runs): peer auth to its DB.
+        DynamicUser = true;
+        User = "matrix-authentication-service";
+        LoadCredential = [
+          "config-0:${cfg.masRuntimeConfig}"
+          "signing-key:${cfg.masSigningKeyFile}"
+        ] ++ lib.mapAttrsToList (user: file: "password-${user}:${file}") cfg.accounts;
+        RuntimeDirectory = "matrix-accounts";
+        UMask = "0077";
+        # The password is on mas-cli's command line: hidden from other users' view of /proc.
+        ProtectProc = "invisible";
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+      };
+    };
+  };
+}

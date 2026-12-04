@@ -10,6 +10,7 @@
     ../../modules/deploy.nix
     ../../modules/backup.nix
     ../../modules/postgres.nix
+    ../../modules/matrix.nix
     ../../modules/media-storage.nix
     ../../modules/surfshark.nix
     ../../modules/qbittorrent.nix

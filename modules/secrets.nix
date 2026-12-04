@@ -18,6 +18,12 @@ let
     "prowlarr_api_key"
     "rutracker_username"
     "rutracker_password"
+    "matrix_domain"
+    "matrix_mas_secret"
+    "mas_encryption_key"
+    "mas_signing_key"
+    "matrix_password_indegrowl"
+    "matrix_password_lunastixx"
   ];
 in
 {

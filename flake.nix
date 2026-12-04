@@ -44,6 +44,11 @@
             bash ${./tests/db-dump.sh} ${./pkgs/db-dump.sh}
             touch $out
           '';
+        matrix-accounts = pkgs.runCommand "matrix-accounts-shellcheck"
+          { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
+            shellcheck ${./pkgs/matrix-accounts.sh}
+            touch $out
+          '';
         qbt-password-hash = pkgs.runCommand "qbt-password-hash-tests"
           { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
             bash ${./tests/qbt-password-hash.sh} ${./scripts/qbt-password-hash.py}
