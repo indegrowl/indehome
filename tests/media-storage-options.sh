@@ -5,5 +5,7 @@ chk() { v=$(nix eval --json "$c.$1" 2>/dev/null || echo MISSING); if [ "$v" = "$
 nix eval --raw "$c.systemd.units.\"srv-media.mount\".text" 2>/dev/null | grep -qx 'What=/srv/media.img' && echo "ok   /srv/media mounts /srv/media.img" || { echo "FAIL /srv/media mounts /srv/media.img"; r=1; }
 chk indehome.media.imageSize '"256G"'
 chk users.groups.media.gid 2000
+nix eval --raw "$c.systemd.units.\"srv-music.mount\".text" 2>/dev/null | grep -qx 'What=/srv/music.img' && echo "ok   /srv/music mounts /srv/music.img" || { echo "FAIL /srv/music mounts /srv/music.img"; r=1; }
+chk indehome.music.imageSize '"100G"'
 chk services.restic.backups.drive.paths '["/home","/var/lib"]'
 exit $r
