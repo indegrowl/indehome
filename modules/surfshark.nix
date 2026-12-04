@@ -15,12 +15,23 @@
 # the port mappings. They live next to the NixOS nftables firewall: with
 # networking.nftables.flushRuleset off (the default here), a firewall reload only replaces the
 # NixOS tables, so the mappings survive it.
+#
+# Forwarding: VPN-Confinement turns on IP forwarding host-wide, and its DNAT matches any source and
+# interface (Wi-Fi, the VPS tunnel wg0, ...). So this module (1) turns on the NixOS forward filter
+# (default drop: the laptop routes nothing between Wi-Fi and wg0), and (2) adds table
+# `inet surf-ingress`: a new connection into the namespace's bridge is dropped unless its source
+# is in allowedIngress. That can't go in extraForwardRules: the NixOS forward chain accepts every
+# DNATed connection ("allow port forward") before reaching them. A drop in any forward chain is
+# final, so this table's verdict holds whatever the NixOS chain says.
 { config, lib, pkgs, inputs, ... }:
 let
   cfg = config.indehome.surfshark;
   inherit (lib) mkOption types;
   getent = "${pkgs.getent}/bin/getent";
   awk = "${pkgs.gawk}/bin/awk";
+  ingress4 = lib.filter (a: !lib.hasInfix ":" a) cfg.allowedIngress;
+  ingress6 = lib.filter (a: lib.hasInfix ":" a) cfg.allowedIngress;
+  set = l: "{ ${lib.concatStringsSep ", " l} }";
 in
 {
   imports = [ inputs.vpn-confinement.nixosModules.default ];
@@ -70,6 +81,24 @@ in
   config = {
     indehome.surfshark.allowedIngress = [ "192.168.1.0/24" ];
 
+    assertions = [{
+      assertion = config.networking.nftables.enable && config.networking.firewall.enable;
+      message = "modules/surfshark.nix: its forward rules need the nftables firewall.";
+    }];
+
+    networking.firewall.filterForward = true;
+    networking.nftables.tables.surf-ingress = {
+      family = "inet";
+      content = ''
+        chain forward {
+          type filter hook forward priority filter; policy accept;
+          ${lib.optionalString (ingress4 != [ ]) "oifname \"surf-br\" ct state new ip saddr ${set ingress4} accept"}
+          ${lib.optionalString (ingress6 != [ ]) "oifname \"surf-br\" ct state new ip6 saddr ${set ingress6} accept"}
+          oifname "surf-br" ct state new counter drop comment "source not in allowedIngress"
+        }
+      '';
+    };
+
     vpnNamespaces.surf = {
       enable = true;
       wireguardConfigFile = "/run/surf/wg.conf";
@@ -82,11 +111,11 @@ in
 
     systemd.services.surf = {
       preStart = ''
-        set -eu
+        set -u
         umask 077
         ip=$(${getent} ahostsv4 ${lib.escapeShellArg cfg.endpointHost} | ${awk} 'NR == 1 { print $1 }') || true
         if [ -z "$ip" ]; then
-          echo "surf: ${cfg.endpointHost} does not resolve (yet); retrying in 30 s" >&2
+          echo "surf: "${lib.escapeShellArg cfg.endpointHost}" does not resolve (yet); retrying in 30 s" >&2
           exit 1
         fi
         address=$(cat ${lib.escapeShellArg cfg.addressFile})

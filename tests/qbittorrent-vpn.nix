@@ -134,8 +134,15 @@ pkgs.testers.runNixOSTest {
         lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/", timeout=60)
         laptop.succeed("systemctl reload nftables.service")  # a firewall reload keeps the port mapping
         lan.succeed("curl -sf --max-time 5 http://192.168.1.5:8080/")
+        laptop.succeed("nft list chain inet surf-ingress forward | grep -qE 'ip saddr .*192\\.168\\.1\\.0/24.* accept'")
+        laptop.succeed("nft list chain inet surf-ingress forward | grep -qE 'counter packets 0 '")  # LAN traffic never hit the drop
         outside.succeed("ping -c 1 -W 2 192.168.2.5")  # the laptop is reachable from there
         outside.fail("curl -sf --max-time 5 http://192.168.2.5:8080/")
+        # Also to the laptop's LAN address (like a connection arriving over the VPS tunnel).
+        outside.succeed("ip route add 192.168.1.5/32 via 192.168.2.5")
+        outside.fail("curl -sf --max-time 5 http://192.168.1.5:8080/")
+        # Refused by the forward rule itself, not only by the reply path.
+        laptop.succeed("nft list chain inet surf-ingress forward | grep -qE 'counter packets [1-9]'")
 
     with subtest("kill switch: Surfshark unreachable means nothing gets out"):
         laptop.succeed("nft add table inet killtest; nft add chain inet killtest out '{ type filter hook output priority 0; }'; nft add rule inet killtest out udp dport 51820 drop")
