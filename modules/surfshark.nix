@@ -69,6 +69,11 @@ in
       default = "10.14.0.2/16";
       description = "Interface address(es). Surfshark gives every WireGuard client this address; not secret.";
     };
+    watchdog.maxHandshakeAge = mkOption {
+      type = types.ints.positive;
+      default = 180;
+      description = "Seconds without a WireGuard handshake after which surf-watchdog restarts surf.service.";
+    };
     allowedIngress = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -150,6 +155,41 @@ in
         RestartSec = 30;
       };
       unitConfig.StartLimitIntervalSec = 0;
+    };
+
+    # Watchdog. surf.service is a oneshot that stays "active" once the tunnel is set up, and the
+    # endpoint IP is looked up only at its start: if that server stops answering (Surfshark
+    # retires the IP, an outage), surf stays active, nothing gets through, and qBittorrent goes
+    # quiet until the next reboot or deploy. Every 5 min this checks the newest WireGuard
+    # handshake on surf0 (with traffic, WireGuard renews it about every 2 min): none for
+    # maxHandshakeAge seconds, or none at all since surf started that long ago, means the tunnel
+    # is dead, so surf.service is restarted. That looks the hostname up again, and surf's
+    # ExecStartPost brings qBittorrent back. If surf isn't active, its own Restart= handles it.
+    systemd.services.surf-watchdog = {
+      description = "Restart surf.service if its WireGuard tunnel is dead";
+      serviceConfig.Type = "oneshot";
+      path = [ pkgs.iproute2 pkgs.wireguard-tools pkgs.gawk pkgs.coreutils config.systemd.package ];
+      script = ''
+        set -u
+        max=${toString cfg.watchdog.maxHandshakeAge}
+        systemctl is-active --quiet surf.service || exit 0
+        now=$(date +%s)
+        since=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value surf.service)" +%s) || since=0
+        newest=$(ip netns exec surf wg show surf0 latest-handshakes | awk '$2 > n { n = $2 } END { print n + 0 }') || newest=0
+        if [ "$newest" -gt 0 ]; then
+          [ $((now - newest)) -gt "$max" ] || exit 0
+          why="last handshake $((now - newest)) s ago"
+        else
+          [ $((now - since)) -gt "$max" ] || exit 0
+          why="no handshake since surf started $((now - since)) s ago"
+        fi
+        echo "surf-watchdog: $why (limit $max s); restarting surf.service"
+        systemctl restart --no-block surf.service
+      '';
+    };
+    systemd.timers.surf-watchdog = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = { OnBootSec = "5min"; OnUnitActiveSec = "5min"; };
     };
   };
 }

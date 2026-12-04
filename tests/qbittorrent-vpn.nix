@@ -3,7 +3,8 @@
 # contacts the real Surfshark. Checks: traffic exits from the tunnel address, no LAN and no DNS
 # outside the tunnel, the generated wg config is private with an IP endpoint, the mapped web port
 # answers the LAN only, the kill switch holds when the server is unreachable, and an endpoint that
-# doesn't resolve at start is retried until it does. qBittorrent runs inside the namespace with
+# doesn't resolve at start is retried until it does, and the watchdog restarts a tunnel whose
+# handshake went stale. qBittorrent runs inside the namespace with
 # its declared settings and login; its web UI is the mapped port.
 { pkgs, inputs }:
 let
@@ -49,7 +50,12 @@ pkgs.testers.runNixOSTest {
         publicKey = vpnPublicKey;
         dns = [ "10.14.0.1" ];
         privateKeyFile = "/etc/surf-test/private_key";
+        watchdog.maxHandshakeAge = 30; # short, so the test needn't wait 3 min for a stale handshake
       };
+      # The watchdog runs only when the test starts it: with the short threshold above, the timer
+      # would restart surf in the middle of other subtests (tests/surfshark-options.sh checks the
+      # timer is on for the laptop).
+      systemd.timers.surf-watchdog.wantedBy = lib.mkForce [ ];
       environment.etc."surf-test/private_key" = { text = laptopKey.privateKey; mode = "0400"; };
 
       # The test system's dhcpcd must leave the namespace's links alone (the laptop runs NetworkManager).
@@ -64,7 +70,7 @@ pkgs.testers.runNixOSTest {
       indehome.qbittorrent.passwordHashFile = "/etc/qbt-test/hash";
       environment.etc."qbt-test/hash" = { source = qbtHash; mode = "0400"; };
 
-      environment.systemPackages = [ pkgs.curl pkgs.dnsutils inSurf ];
+      environment.systemPackages = [ pkgs.curl pkgs.dnsutils pkgs.wireguard-tools inSurf ];
     };
 
     # Fake Surfshark: WireGuard server, DNS and "what's my IP" inside the tunnel.
@@ -257,6 +263,32 @@ pkgs.testers.runNixOSTest {
         laptop.wait_for_unit("qbittorrent.service")
         assert laptop.succeed("systemctl show -p MainPID --value qbittorrent.service").strip() not in ("0", pid)
         lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=timedelta(seconds=90))
+
+    def surf_id():
+        return laptop.succeed("systemctl show -p InvocationID --value surf.service").strip()
+
+    with subtest("watchdog: leaves a live tunnel alone, restarts a dead one"):
+        laptop.succeed("systemctl cat surf-watchdog.timer")
+        # Live: a fresh handshake right after a restart of surf.
+        laptop.succeed("systemctl restart surf.service")
+        laptop.wait_until_succeeds("ip netns exec surf wg show surf0 latest-handshakes | awk '$2 > 0 { f = 1 } END { exit !f }'", timeout=timedelta(seconds=30))
+        before = surf_id()
+        laptop.succeed("systemctl start surf-watchdog.service")
+        laptop.sleep(duration=timedelta(seconds=3))
+        assert surf_id() == before, "the watchdog restarted a live tunnel"
+        laptop.succeed("systemctl is-active surf.service")
+        # Dead: Surfshark unreachable (as in the kill-switch subtest) until the handshake is stale.
+        laptop.succeed("nft add table inet killtest; nft add chain inet killtest out '{ type filter hook output priority 0; }'; nft add rule inet killtest out udp dport 51820 drop")
+        laptop.wait_until_succeeds("test $(( $(date +%s) - $(ip netns exec surf wg show surf0 latest-handshakes | awk '{ print $2 }' | sort -n | tail -1) )) -gt 35", timeout=timedelta(seconds=90))
+        laptop.succeed("systemctl start surf-watchdog.service")
+        laptop.wait_until_succeeds(f"test \"$(systemctl show -p InvocationID --value surf.service)\" != {before}", timeout=timedelta(seconds=30))
+        laptop.succeed("journalctl -b -u surf-watchdog.service | grep -q 'restarting surf.service'")
+        laptop.succeed("nft delete table inet killtest")
+        laptop.wait_for_unit("surf.service", timeout=timedelta(seconds=60))
+        laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=timedelta(seconds=60))
+        # qBittorrent comes back with surf.
+        laptop.wait_for_unit("qbittorrent.service", timeout=timedelta(seconds=90))
+        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:8080/ -o /dev/null", timeout=timedelta(seconds=60))
 
     with subtest("no media image, no qBittorrent"):
         laptop.succeed("systemctl stop srv-media.mount")

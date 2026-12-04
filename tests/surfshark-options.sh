@@ -26,4 +26,10 @@ chk networking.nftables.flushRuleset false
 # NetworkManager leaves the namespace's links alone.
 has networking.networkmanager.unmanaged '"interface-name:surf-br"'
 has networking.networkmanager.unmanaged '"interface-name:veth-surf*"'
+# The watchdog restarts a dead tunnel: timer on, every 5 min, 180 s without a handshake.
+has systemd.timers.surf-watchdog.wantedBy '"timers.target"'
+chk systemd.timers.surf-watchdog.timerConfig.OnUnitActiveSec '"5min"'
+chk systemd.timers.surf-watchdog.timerConfig.OnBootSec '"5min"'
+chk indehome.surfshark.watchdog.maxHandshakeAge 180
+has systemd.services.surf-watchdog.script 'max=180'
 exit $r
