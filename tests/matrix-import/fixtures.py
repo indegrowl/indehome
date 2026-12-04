@@ -176,7 +176,7 @@ def make_msgstore(path: Path, media_root: Path) -> list[str]:
                    (i, chat, path_, size, w, h, mime, name, dur, cap))
 
     # chat 1
-    msg(1, 1, 1, "K1", 5000, 0, "SECRET-hello `code`")
+    msg(1, 1, 1, "K1", 5000, 0, "SECRET-hello *bold*")
     msg(2, 1, 0, "K2", 6000, 0, "SECRET-reply")
     db.execute("INSERT INTO message_quoted (message_row_id, chat_row_id,"
                " parent_message_chat_row_id, key_id) VALUES (2,1,1,'K1')")

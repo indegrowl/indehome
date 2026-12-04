@@ -38,10 +38,13 @@ class _Data:
 
     def __init__(self, c: sqlite3.Connection, chats: list[str]):
         q = ",".join("?" * len(chats))
-        self.chat_n = {row: i for i, (row,) in enumerate(
-            (c.execute("SELECT chat._id FROM chat JOIN jid ON jid._id = chat.jid_row_id"
-                       " WHERE jid.raw_string = ?", (j,)).fetchone() or (None,)
-             for j in chats), 1) if row is not None}
+        self.chat_n = {}
+        for n, j in enumerate(chats, 1):
+            row = c.execute("SELECT chat._id FROM chat JOIN jid ON jid._id = chat.jid_row_id"
+                            " WHERE jid.raw_string = ?", (j,)).fetchone()
+            if row is None:
+                raise ValueError(f"whatsapp chat {n} not found")
+            self.chat_n[row[0]] = n
         ids = ",".join(map(str, self.chat_n)) or "NULL"
         sel = f"message_row_id IN (SELECT _id FROM message WHERE chat_row_id IN ({ids}))"
         self.media = {r[0]: r[1:] for r in c.execute(

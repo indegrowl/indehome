@@ -28,7 +28,7 @@ class WhatsAppTests(unittest.TestCase):
     def test_two_chats_ids_and_senders(self):
         m = self.m(1, "K1")
         self.assertEqual((m.source, m.seq, m.ts, m.sender), ("whatsapp", 10, 5000, "owner"))
-        self.assertEqual(m.text, "SECRET-hello `code`")
+        self.assertEqual(m.text, "SECRET-hello *bold*")
         self.assertEqual(m.html, whatsapp_markup_to_html(m.text))
         self.assertIsNotNone(m.html)
         self.assertEqual(self.m(1, "K2").sender, "bhavana")
@@ -100,6 +100,13 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual(st["kinds"]["call"], 2)
         self.assertEqual(st["media_bytes"], 3 + 4 + 6 + 3 + 6)
         self.assertNotIn("SECRET", repr(st))
+
+    def test_unknown_chat_is_an_error(self):
+        with self.assertRaises(ValueError) as cm:
+            list(read_whatsapp(self.db, self.root, [self.chats[0], "SECRET-typo@s.whatsapp.net"]))
+        self.assertEqual(str(cm.exception), "whatsapp chat 2 not found")
+        with self.assertRaises(ValueError):
+            whatsapp_stats(self.db, self.root, ["SECRET-typo@s.whatsapp.net"])
 
     def test_db_is_read_only(self):
         h = hashlib.sha256(self.db.read_bytes()).hexdigest()
