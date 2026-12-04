@@ -21,6 +21,8 @@ Work happens in phases. **Phase 1, the core system, is the only one being planne
 | 2. External storage | 2-bay USB enclosure, layout, backups of the data on it | Later |
 | 3. Services | *arr stack, Jellyfin, Immich (a6700 photo dumps), Outline, Minecraft, Home Assistant (container, for HACS) | Later; earlier discussion recorded under "Later phases" |
 
+The media stack (*arr, Jellyfin, Seerr, music) started on 2026-12-04, ahead of phase 2, on a capped image on the SSD: roadmap in [2026-12-04-media-stack-design.md](2026-12-04-media-stack-design.md).
+
 ## Decided
 
 - **The repo is named `indehome`. It is public on GitHub and holds only the system and server configuration. (owner)** Everything private lives in `/home/home/data` on the laptop: secrets in the encrypted `secrets.yml` (including private details such as the VPS address), private notes as plain files next to it. **(owner)** The laptop's hostname becomes `indehome` too. **(owner)**
@@ -114,7 +116,7 @@ Everything on the server belongs to one of five layers. **(owner: repo, secrets,
 | 2. Secrets | `secrets.yml`, encrypted | `/home/home/data/secrets.yml` (never on GitHub) | Google Drive (already encrypted) | restore it; open it with the key from Bitwarden |
 | 3. Config / state | what services remember: databases, library and watch history, Home Assistant setup, *arr lists | `/var/lib` | **Google Drive (owner)**, nightly | restore it, services carry on |
 | 4. Data | irreplaceable: photos, documents | `/home/home/data` | **Google Drive (owner)** | restore it |
-| 5. Media | movies, shows | `/srv/media` (external drives from phase 2) | **none (owner)**: replaceable | re-download; layer 3 holds the list of what was there |
+| 5. Media | movies, shows | `/srv/media` (capped image on the SSD, external drives from phase 2) | **none (owner)**: replaceable; **music (`/srv/media/music`) is the exception and is backed up (owner, 2026-12-04)** | re-download; layer 3 holds the list of what was there |
 
 - **One backup store on Google Drive. (owner)** Only the owner can open the Drive account and will only touch the backup when something breaks, so the sensitive folder needs no separate store or second password.
 - **`/home/home/data` is the one place for all sensitive data. (owner)** It does not exist yet; the build creates it.
