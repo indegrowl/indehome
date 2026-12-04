@@ -33,16 +33,17 @@ The goal, in the owner's words: **host Matrix, create two accounts, create a cha
 - Bhavana notices anything before the handover.
 - A message from the Telegram chat is lost, duplicated, out of order or attributed to the wrong person.
 - Anyone can sign up, or any admin page is reachable from the internet.
-- The domain appears in the public repo.
+- The Matrix server name (`matrix.<domain>`) appears in the public repo.
 
 ## Decided
 
-- **Domain: the owner's existing domain (in `secrets.yml`, written here as `<domain>`), permanently. (owner)** Matrix IDs contain the domain and can't be renamed. Registration runs to September 2027; at renewal the owner decides between about Rs 1499/year and a cheaper registrar. The domain stays either way.
-- **The domain stays in `secrets.yml`, never written in the public repo, this document included. (owner)** It is already in the media stack spec on `main` (pushed before this decision); the owner chose to leave that as it is (2026-12-04). It is templated into Synapse, MAS, the `.well-known` file and the Caddyfile at runtime; the VM test uses a stand-in domain. `scripts/check-public.sh` is extended so a commit containing the domain fails the check.
-- **Accounts (owner):** `@indegrowl:<domain>` (the owner) and `@lunastixx:<domain>` (Bhavana). Both permanent.
+- **Domain: the owner's existing domain (written here as `<domain>`), permanently. (owner)** Matrix IDs contain the server name under it (`matrix.<domain>`, below) and can't be renamed. Registration runs to September 2027; at renewal the owner decides between about Rs 1499/year and a cheaper registrar. The domain stays either way.
+- **Server name is the Matrix host itself, `matrix.<domain>`; the bare domain carries nothing for Matrix. (owner, 2026-12-04, Task 6 step 1)** IDs are `@indegrowl:matrix.<domain>` and `@lunastixx:matrix.<domain>`. The bare domain stays free for other things.
+- **The server name stays in `secrets.yml` (as `matrix_domain`), never written in the public repo, this document included. (owner)** It is templated into Synapse, MAS, the `.well-known` file and the Caddyfile at runtime; the VM test uses the stand-in `matrix.home.test`. `scripts/check-public.sh` checks it like every other secret, in tracked files and the whole history, with no exception: the server name has never been committed (the bare domain in the media stack spec is a different string).
+- **Accounts (owner):** `@indegrowl:matrix.<domain>` (the owner) and `@lunastixx:matrix.<domain>` (Bhavana). Both permanent.
 - **Server: Synapse with Postgres, native NixOS services. (owner)** Postgres will be shared with Immich and Outline later.
 - **Logins: Matrix Authentication Service (MAS). (Claude's call)** Element X expects it; password login works through it. NixOS 26.11 has `services.matrix-authentication-service`. **(checked 2026-12-04: nixpkgs pin `ddb397f`, Synapse 1.165.0, MAS 1.30.0)**
-- **Names (Claude's call):** Synapse at `matrix.<domain>`, MAS at `account.<domain>`, `https://<domain>/.well-known/matrix/client` points clients at them. The bare domain stays free for anything else.
+- **Names:** Synapse at the server name `matrix.<domain>` **(owner)**, MAS at `account.matrix.<domain>`, and `https://matrix.<domain>/.well-known/matrix/client` points clients at Synapse **(Claude's call)**. Nothing on the bare domain.
 - **Federation off. (proposal)** No port 8448, no `/.well-known/matrix/server`.
 - **No open sign-up. (Claude's call)** Accounts are created by the config.
 - **Clients:** Element X on the owner's Android and Bhavana's iPhone **(owner)**; iamb on the desktop as the terminal client **(Claude's call)**.
@@ -89,10 +90,10 @@ pa runs on the VPS and stays there **(owner)**; its stages change only `../pa`.
 
 ### The VPS (Arch, applied by the owner by hand)
 - **Before anything:** check read-only, with the owner, what listens on 80 and 443 today. If something does, stop and bring it back: Caddy must fit around the owner's existing projects, never replace them. **(Claude's call)**
-- **Caddy** with Let's Encrypt for `matrix.<domain>` and `account.<domain>`, proxying through the tunnel to `10.77.0.2`, and serving `/.well-known/matrix/client` on the bare domain (with the CORS header clients need).
+- **Caddy** with Let's Encrypt for `matrix.<domain>` and `account.matrix.<domain>`, proxying through the tunnel to `10.77.0.2`, and serving `/.well-known/matrix/client` on `matrix.<domain>` itself (with the CORS header clients need). No site for the bare domain.
 - **Hardening, moved here from media step 7:** firewall allowing only 22, 80, 443, UDP 51820 and Tailscale. **SSH password login stays. (owner)** Safer with a long random password (Bitwarden) and fail2ban on SSH **(proposal)**. Accepted risk: constant guessing attempts on a public address.
-- The Caddyfile is kept in the repo as a template (domain filled from `secrets.yml`); the owner applies it following a doc like `docs/vps-wireguard.md`. **(Claude's call, the repo's existing pattern)** Media step 7 later only adds Jellyfin's name.
-- **DNS (owner):** `matrix`, `account` and the bare domain point at the VPS. Accepted: the names reveal the VPS's IP.
+- The Caddyfile is kept in the repo as a template (server name filled from `secrets.yml`); the owner applies it following a doc like `docs/vps-wireguard.md`. **(Claude's call, the repo's existing pattern)** Media step 7 later only adds Jellyfin's name.
+- **DNS (owner):** `A` records for `matrix.<domain>` and `account.matrix.<domain>` point at the VPS; no record for the bare domain. Accepted: the names reveal the VPS's IP.
 
 ### Accounts and rooms
 - Both accounts are created through MAS from the config, passwords in `secrets.yml`. **Create-if-missing only: the config never resets a password**, because Bhavana changes hers at the handover. **(Claude's call)**

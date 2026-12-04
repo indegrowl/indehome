@@ -4,7 +4,7 @@
 
 **Goal:** A Matrix server on indehome (Synapse + MAS + Postgres), reachable from anywhere through Caddy on the VPS, with `@indegrowl` and `@lunastixx` declared, backed up, and every phase 1 check passing from both accounts.
 
-**Architecture:** Native NixOS services on the laptop. Everything that contains the domain or a secret is rendered at runtime from `secrets.yml` (sops templates) and passed to Synapse and MAS as extra config files, so the Nix store and the repo only ever hold a stand-in. The VPS gets Caddy (TLS, routing, `.well-known`), a firewall table of its own and fail2ban, from one idempotent script the owner runs as root. Postgres is dumped before each nightly restic run, and the live Postgres directory is excluded.
+**Architecture:** Native NixOS services on the laptop. Everything that contains the server name or a secret is rendered at runtime from `secrets.yml` (sops templates) and passed to Synapse and MAS as extra config files, so the Nix store and the repo only ever hold a stand-in. The VPS gets Caddy (TLS, routing, `.well-known`), a firewall table of its own and fail2ban, from one idempotent script the owner runs as root. Postgres is dumped before each nightly restic run, and the live Postgres directory is excluded.
 
 **Tech Stack:** NixOS 26.11 (`services.matrix-synapse` 1.165.0, `services.matrix-authentication-service` 1.30.0, `services.postgresql` with `pkgs.postgresql_18`), sops-nix, restic, Caddy and nftables on Arch (VPS), NixOS VM tests, bash + shellcheck.
 
@@ -16,9 +16,10 @@
 
 ## Global Constraints
 
-- The domain is never written in the repo, a commit, the Nix store or `/etc`. It lives only in `secrets.yml` as `matrix_domain`. Tests use the stand-in `home.test`.
-- Matrix IDs: `@indegrowl:<domain>` and `@lunastixx:<domain>`. Both are permanent, and Synapse's `server_name` can never change.
-- Names: Synapse is `matrix.<domain>`, MAS is `account.<domain>`, and `https://<domain>/.well-known/matrix/client` points clients at Synapse.
+- **(owner, 2026-12-04, Task 6 step 1): server name is the Matrix host itself, `matrix.<domain>`; the bare domain carries nothing for Matrix; IDs are @indegrowl:matrix.<domain> and @lunastixx:matrix.<domain>.**
+- The server name is never written in the repo, a commit, the Nix store or `/etc`. It lives only in `secrets.yml` as `matrix_domain` (the full host, `matrix.<domain>`). Tests use the stand-in `matrix.home.test`.
+- Matrix IDs: `@indegrowl:matrix.<domain>` and `@lunastixx:matrix.<domain>`. Both are permanent, and Synapse's `server_name` can never change.
+- Names: Synapse is the server name `matrix.<domain>` (`public_baseurl: https://matrix.<domain>/`), MAS is `account.matrix.<domain>`, and `https://matrix.<domain>/.well-known/matrix/client` points clients at Synapse. Nothing is served or needed on the bare domain.
 - Federation off: no federation listener resource, `federation_domain_whitelist: []`, no port 8448, no `/.well-known/matrix/server`.
 - No open sign-up: Synapse `enable_registration: false`, MAS `account.password_registration_enabled: false`.
 - Accounts are create-if-missing only: the config never resets a password.
@@ -32,7 +33,7 @@
 
 ## Review Focus
 
-1. **Missing runtime config:** if the sops-rendered Synapse file is missing, Synapse must refuse to start, never start with the stand-in `server_name`, because a wrong `server_name` is permanent. Pinned in Task 4 (`missing_runtime_config_blocks_start`).
+1. **Missing runtime config:** if the sops-rendered Synapse file is missing, Synapse must refuse to start, never start with the stand-in `server_name`, because a wrong `server_name` is permanent (it must be `matrix.<domain>`, the host Synapse runs on, never the bare domain). Pinned in Task 4 (`missing_runtime_config_blocks_start`).
 2. **Bhavana's changed password survives a redeploy:** the accounts unit runs on every switch, and must leave an existing user's password alone. Pinned in Task 4 (`accounts_unit_never_resets_password`). (Built: the unit runs from a timer, not on every switch, so a switch never waits on MAS; the test restarts it explicitly and checks the password is unchanged.)
 3. **Existing VPS services:** if anything other than Caddy already listens on 80 or 443, the setup script stops before changing anything. Pinned in Task 3 (`refuses_when_port_taken`).
 4. **Dump failure:** if Postgres is down at backup time, the nightly backup fails visibly and keeps the last good dump, instead of uploading an empty or stale one silently. Pinned in Task 1 (`failed_dump_keeps_old_and_fails`).
@@ -81,8 +82,8 @@
 **Interfaces:**
 - Consumes: `indehome.postgres.dumpDatabases` (Task 1).
 - Produces these options, each defaulting to a sops path; the Task 4 VM test overrides them with `/etc` files:
-  - `indehome.matrix.synapseRuntimeConfig : str`: YAML with `server_name`, `public_baseurl`, and the whole `matrix_authentication_service` block (`enabled`, `endpoint: http://127.0.0.1:8090/`, `secret`). Default: `config.sops.templates."synapse-runtime.yaml".path`, owner `matrix-synapse`, mode `0400`.
-  - `indehome.matrix.masRuntimeConfig : str`: YAML with `http.public_base: https://account.<domain>/`, `matrix.homeserver: <domain>`, `matrix.secret`, and `secrets.encryption`. Default: sops template `mas-runtime.yaml`.
+  - `indehome.matrix.synapseRuntimeConfig : str`: YAML with `server_name` (the server name), `public_baseurl` (`https://<server name>/`), and the whole `matrix_authentication_service` block (`enabled`, `endpoint: http://127.0.0.1:8090/`, `secret`). Default: `config.sops.templates."synapse-runtime.yaml".path`, owner `matrix-synapse`, mode `0400`.
+  - `indehome.matrix.masRuntimeConfig : str`: YAML with `http.public_base: https://account.<server name>/`, `matrix.homeserver: <server name>`, `matrix.secret`, and `secrets.encryption`. Default: sops template `mas-runtime.yaml`.
   - `indehome.matrix.masSigningKeyFile : str`: default `sops.secrets.mas_signing_key.path`.
   - `indehome.matrix.accounts : attrsOf str`: localpart to password file. Default `{ indegrowl = …matrix_password_indegrowl.path; lunastixx = …matrix_password_lunastixx.path; }`.
 - Produces unit `matrix-accounts.service` (oneshot). Task 4 and Task 6 use it.
@@ -124,9 +125,9 @@
 - Env seams for tests: `SS` (default `ss`), `ROOT` (default `/`, prefix for files written).
 
 - [ ] **Step 1: Write `tests/vps-matrix-setup.sh`:**
-  - `caddyfile_routes`: the output for `home.test` has site blocks `matrix.home.test`, `account.home.test` and `home.test`. The matrix block sends `path_regexp ^/_matrix/client/[^/]+/(login|logout|refresh)` to `10.77.0.2:8090`, and `/_matrix/*` and `/_synapse/client/*` to `10.77.0.2:8008`. Nothing proxies `/_synapse/admin`. The bare-domain block answers `/.well-known/matrix/client` with `{"m.homeserver":{"base_url":"https://matrix.home.test"}}` and `Access-Control-Allow-Origin *`, and has no `/.well-known/matrix/server`.
+  - `caddyfile_routes`: the output for `matrix.home.test` has exactly two site blocks, `matrix.home.test` and `account.matrix.home.test`, and none for `home.test`. The `matrix.home.test` block sends `path_regexp ^/_matrix/client/[^/]+/(login|logout|refresh)` to `10.77.0.2:8090`, and `/_matrix/*` and `/_synapse/client/*` to `10.77.0.2:8008`. Nothing proxies `/_synapse/admin`. The same block answers `/.well-known/matrix/client` with `{"m.homeserver":{"base_url":"https://matrix.home.test"}}` and `Access-Control-Allow-Origin *`; there is no `/.well-known/matrix/server`. (Changed 2026-12-04 with the owner's server-name decision: before, a third, bare-domain block served the well-known.)
   - `caddyfile_parses`: `caddy adapt --config <(output) --adapter caddyfile` exits 0 (check builds with `pkgs.caddy`).
-  - `refuses_when_port_taken`: with a fake `SS` listing `nginx` on `:443`, `apply home.test` exits non-zero, prints `nginx`, and writes nothing under `ROOT`.
+  - `refuses_when_port_taken`: with a fake `SS` listing `nginx` on `:443`, `apply matrix.home.test` exits non-zero, prints `nginx`, and writes nothing under `ROOT`.
   - `never_flushes_ruleset`: `! grep -q 'flush ruleset' scripts/vps-matrix-setup.sh`.
   - `rejects_bad_domain`: `caddyfile 'a b'` and `caddyfile ''` exit non-zero.
 - [ ] **Step 2: Run** `bash tests/vps-matrix-setup.sh scripts/vps-matrix-setup.sh`. Expected: FAIL.
@@ -137,7 +138,7 @@
   4. Write `/etc/nftables.d/indehome.nft` with its own `table inet indehome` and an input chain at priority `filter + 10`, policy drop. Accept `lo`, `established,related`, ICMP/ICMPv6, `iifname "tailscale0"`, `iifname "wg0"`, tcp `22,80,443`, udp `51820` and udp `41641`. Load it with `nft -f` and enable it at boot through a small `indehome-nft.service`, not the distro's `nftables.service`, which flushes the ruleset.
   5. `/etc/fail2ban/jail.d/indehome.local`: `[sshd] enabled = true`, `backend = systemd`, `maxretry = 5`, `bantime = 1h`, `ignoreip` with the Tailscale range `100.64.0.0/10`. Then `systemctl enable --now fail2ban`.
   6. Print what changed, and remind the owner about the provider's panel firewall (80/443).
-- [ ] **Step 4: Write `docs/vps-matrix.md`** in the style of `docs/vps-wireguard.md`. Cover the DNS records the owner adds (`A` for the bare domain, `matrix` and `account` → VPS IP). Run it from the desktop with `scripts/secrets.sh cat | sed -n 's/^matrix_domain: //p'` piped as the argument, over `ssh root@srv1996183 'bash -s -- apply "$D"' < scripts/vps-matrix-setup.sh`. Then cover the checks after it and how to undo each part.
+- [ ] **Step 4: Write `docs/vps-matrix.md`** in the style of `docs/vps-wireguard.md`. Cover the DNS records the owner adds (`A` for `<server-name>` and `account.<server-name>` → VPS IP; nothing for the bare domain). Run it from the desktop with `scripts/secrets.sh cat | sed -n 's/^matrix_domain: //p'` piped as the argument, over `ssh root@srv1996183 'bash -s -- apply "$D"' < scripts/vps-matrix-setup.sh`. Then cover the checks after it and how to undo each part.
 - [ ] **Step 5: Run the test and shellcheck** through the flake check `vps-matrix-setup`. Expected: all `ok`.
 - [ ] **Step 6: Commit** with the message `feat: VPS setup for Matrix (Caddy, own nftables table, fail2ban)`.
 
@@ -152,42 +153,39 @@
 **Interfaces:**
 - Consumes: `modules/postgres.nix`, `modules/matrix.nix` with its `indehome.matrix.*` options (Task 2), and `scripts/vps-matrix-setup.sh caddyfile` (Task 3).
 
-Nodes: `laptop` (imports `secrets.nix`, `postgres.nix`, `matrix.nix`; nftables firewall as on the laptop; a test-local `networking.wireguard.interfaces.wg0` at `10.77.0.2` with the snakeoil keys, as in `tests/qbittorrent-vpn.nix`; the runtime files and passwords as `/etc/matrix-test/*` for `home.test`; 2048 MB). `vps` (wg0 `10.77.0.1`; Caddy with `{ local_certs }` prepended to the script's Caddyfile for `home.test`; resolves `*.home.test` to itself). `lan` (192.168.1.x, same VLAN as the laptop's eth1).
+Nodes: `laptop` (imports `secrets.nix`, `postgres.nix`, `matrix.nix`; nftables firewall as on the laptop; a test-local `networking.wireguard.interfaces.wg0` at `10.77.0.2` with the snakeoil keys, as in `tests/qbittorrent-vpn.nix`; the runtime files and passwords as `/etc/matrix-test/*` for the server name `matrix.home.test`; 2048 MB). `vps` (wg0 `10.77.0.1`; Caddy with `{ local_certs }` prepended to the script's Caddyfile for `matrix.home.test`; resolves `matrix.home.test` and `account.matrix.home.test` to itself). `lan` (192.168.1.x, same VLAN as the laptop's eth1).
 
 - [ ] **Step 1: Write the test script with these subtests.** Clients run on `vps` with `curl --cacert <caddy local root>` or `-k`.
   - `services_up`: units `postgresql`, `matrix-synapse`, `matrix-authentication-service` and `matrix-accounts` are active. (Built: the first three are active; `matrix-accounts.timer` is active and a run of `matrix-accounts.service` ends with `Result=success`, since a timer-run oneshot is not "active" afterwards.)
-  - `login_through_caddy`: `POST https://matrix.home.test/_matrix/client/v3/login` with `m.login.password` for `indegrowl` returns an `access_token`, and the same works for `lunastixx`.
+  - `login_through_caddy`: `POST https://matrix.home.test/_matrix/client/v3/login` with `m.login.password` for `indegrowl` returns an `access_token` and `whoami` gives `@indegrowl:matrix.home.test`, and the same works for `lunastixx`.
   - `message_round_trip`: `indegrowl` creates a room with no encryption state, invites `lunastixx`, who joins. A text message sent by one is read back by the other through `/messages`.
   - `sliding_sync_advertised`: `GET /_matrix/client/versions` has `"org.matrix.simplified_msc3575": true` in `unstable_features`.
-  - `signup_refused`: `POST …/v3/register` doesn't return 200, and `GET https://account.home.test/register` doesn't return a 200 registration form.
-  - `well_known`: `https://home.test/.well-known/matrix/client` returns the base URL plus the CORS header, and `/.well-known/matrix/server` returns 404.
+  - `signup_refused`: `POST …/v3/register` doesn't return 200, and `GET https://account.matrix.home.test/register` doesn't return a 200 registration form.
+  - `well_known`: `https://matrix.home.test/.well-known/matrix/client` returns the base URL `https://matrix.home.test` plus the CORS header, and `https://matrix.home.test/.well-known/matrix/server` returns 404.
   - `not_exposed`: through Caddy, `/_synapse/admin/v1/server_version` and `/_matrix/federation/v1/version` return 404. Directly on `laptop:8008`, the federation path returns 404.
   - `ports_tunnel_only`: from `lan`, `curl --max-time 5 http://192.168.1.5:8008/` and `:8090` fail. From `vps` over wg0 they answer.
   - `accounts_unit_never_resets_password`: change `lunastixx`'s password with `mas-cli manage set-password`, then restart `matrix-accounts`. The new password logs in, and the old one gets 403.
-  - `missing_runtime_config_blocks_start`: move the Synapse runtime file away and restart Synapse. The unit fails, and `journalctl` doesn't show `unset.invalid` being used to start. Then move the file back, restart, and log in again.
+  - `missing_runtime_config_blocks_start`: move the Synapse runtime file away and restart Synapse. The unit fails, and `journalctl` doesn't show `unset.invalid` being used to start (it shows `Server hostname: matrix.home.test` from the earlier runs). Then move the file back, restart, and log in again.
   - `dump_and_restore`: run `db-dump.sh` for both DBs, stop Synapse and MAS, drop and recreate both DBs, `pg_restore` the dumps, and start them again. The `message_round_trip` room and message are still there, and login still works.
 - [ ] **Step 2: Run** `scripts/nix.sh nix build -L .#checks.x86_64-linux.matrix`. Fix module bugs it finds in Task 2/3 files, each with its own commit, until it passes.
 - [ ] **Step 3: Commit** with the message `test: Matrix end to end (Caddy, MAS login, tunnel-only ports, restore)`.
 
 ---
 
-### Task 5: Public check covers the domain
+### Task 5: Public check covers the server name
 
 **Files:**
 - Modify: `scripts/check-public.sh`
 - Modify: `tests/check-public.sh`
 
-The domain is already in `docs/superpowers/specs/2026-12-04-media-stack-design.md` and in the history. The owner chose to leave that, so a plain check of `matrix_domain` would fail forever. **(Claude's call, approved with the plan by the owner, 2026-12-04:)** for `matrix_domain` only, the history check is skipped and that one file is ignored in the tracked-file check. Every other file and the built system are still checked. The rule lives in the script as one `name<TAB>path` exception list.
+`matrix_domain` is checked like every other secret: in tracked files, in the whole history and in the built system. **(Changed 2026-12-04 with the owner's server-name decision.)** The value is now the server name `matrix.<domain>`, which has never been committed (the bare domain in `docs/superpowers/specs/2026-12-04-media-stack-design.md` is a different string), so the check needs no exception. The earlier `name<TAB>path` exception list (skip the history and the media spec for `matrix_domain`) was removed with it.
 
-- [ ] **Step 1: Add tests to `tests/check-public.sh`,** with a fake `matrix_domain: fake-domain.test` assembled at runtime:
-  - `domain_in_new_file_fails`: a new tracked file containing it fails and names `matrix_domain`.
-  - `domain_in_media_spec_allowed`: the same value appended to the media spec in a scratch clone passes.
-  - `domain_in_history_allowed`: committed then removed in a scratch clone passes.
+- [ ] **Step 1: Add tests to `tests/check-public.sh`,** with a fake `matrix_domain` value assembled at runtime:
+  - `domain_in_new_file_fails`: a new tracked file containing it fails and names `matrix_domain`, without printing the value.
+  - `domain_in_history_fails`: committed then removed in a scratch clone fails, names `matrix_domain` in the history check, and never prints the value.
   - Keep the existing tests passing.
-- [ ] **Step 2: Run** `bash tests/check-public.sh`. Expected: the new tests FAIL.
-- [ ] **Step 3: Implement the exception list** (`matrix_domain` → skip history, ignore `docs/superpowers/specs/2026-12-04-media-stack-design.md` through `git grep … -- ':!<path>'`).
-- [ ] **Step 4: Run** `bash tests/check-public.sh`. Expected: `0 failed`.
-- [ ] **Step 5: Commit** with the message `feat: public check covers the Matrix domain`.
+- [ ] **Step 2: Run** `bash tests/check-public.sh`. Expected: `0 failed`.
+- [ ] **Step 3: Commit** with the message `feat: public check covers the Matrix server name`.
 
 ---
 
@@ -196,7 +194,7 @@ The domain is already in `docs/superpowers/specs/2026-12-04-media-stack-design.m
 No new code. **Guided live, one step at a time (owner, 2026-12-04):** Claude gives the owner a single step in chat, with exactly what to do and what they should see. Claude waits for the owner's result before giving the next step. If the result differs from what was expected, stop and sort it out before going on. Never hand over a list or point the owner at `docs/vps-matrix.md` to work through alone: the doc stays as a reference. Anything Claude can run itself (deploys, checks on the laptop, `check-public`) Claude runs and reports.
 
 - [ ] **Step 1: Secrets.** Set each value with `scripts/secrets.sh set NAME`:
-  - `matrix_domain` from the owner.
+  - `matrix_domain` from the owner: the server name, `matrix.<domain>` (not the bare domain).
   - `matrix_mas_secret` from `openssl rand -hex 32`.
   - `mas_encryption_key` from `openssl rand -hex 32`.
   - `mas_signing_key` from `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096`.
@@ -204,7 +202,7 @@ No new code. **Guided live, one step at a time (owner, 2026-12-04):** Claude giv
 
   Nothing is echoed. Then run `bash scripts/check-public.sh`. Expected: no leaks. (Built: all six must be set BEFORE the push in Step 2, because merging to `main` is the deploy and the services need them on the first switch.)
 - [ ] **Step 2: Deploy.** Push to `main` (comin applies it). On the laptop, `systemctl is-active postgresql matrix-synapse matrix-authentication-service matrix-accounts` shows all `active`, and `journalctl -u matrix-accounts` shows both users created. (Built, so check instead: `systemctl is-active postgresql matrix-synapse matrix-authentication-service` shows all `active`; `systemctl list-timers matrix-accounts` shows the timer; `systemctl show -p Result matrix-accounts` is `Result=success`; and `journalctl -u matrix-accounts` shows a `created:` line for each user within about a minute of the first switch. Then run `systemctl start restic-backups-drive` once by hand, to prove the dump step (both `.dump` files in `/var/lib/db-dumps`, the unit succeeds).)
-- [ ] **Step 3: VPS.** Guided as above (the steps are those in `docs/vps-matrix.md`): the owner runs `pacman -Syu` first (Arch does not support partial upgrades, and the script installs packages), adds DNS, then runs the script. If it stops at the survey, bring the output back here before going on. Then `curl -s https://<domain>/.well-known/matrix/client` from the desktop returns the base URL.
+- [ ] **Step 3: VPS.** Guided as above (the steps are those in `docs/vps-matrix.md`): the owner runs `pacman -Syu` first (Arch does not support partial upgrades, and the script installs packages), adds DNS, then runs the script. If it stops at the survey, bring the output back here before going on. Then `curl -s https://<server-name>/.well-known/matrix/client` from the desktop returns the base URL `https://<server-name>`.
 - [ ] **Step 4: Phase 1 "done when", from both accounts:**
   1. Element X on the owner's Android logs in as `@indegrowl` over mobile data and gets a push notification.
   2. `@lunastixx` logs in on a second client (Element Web on the desktop at app.element.io, or a second device). In a test room, the two accounts exchange text, a photo, a voice note, a video, a file, a reply, a reaction, an edit and a delete, each seen on the other side.
