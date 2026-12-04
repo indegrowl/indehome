@@ -6,7 +6,8 @@
 # and if Surfshark changes the key the tunnel stops working instead of going somewhere else.
 #
 # The WireGuard file is written at every start of surf.service into /run/surf/wg.conf (root, 0600)
-# from secrets.yml, so the private key never reaches this repo or the Nix store. The endpoint is
+# with the private key from secrets.yml, so the key never reaches this repo or the Nix store. The
+# interface address is a plain option: Surfshark gives every client the same one (not secret). The endpoint is
 # the IPv4 address the pinned hostname resolves to on the host at that moment: VPN-Confinement's
 # start script needs an IP, since the namespace has no DNS until the tunnel is up. If the name
 # doesn't resolve yet (boot before Wi-Fi, a DNS hiccup), surf.service fails and retries every 30 s.
@@ -63,10 +64,10 @@ in
       default = config.sops.secrets.surfshark_private_key.path;
       description = "File holding the WireGuard private key.";
     };
-    addressFile = mkOption {
+    address = mkOption {
       type = types.str;
-      default = config.sops.secrets.surfshark_address.path;
-      description = "File holding the interface address(es), e.g. 10.14.0.2/16.";
+      default = "10.14.0.2/16";
+      description = "Interface address(es). Surfshark gives every WireGuard client this address; not secret.";
     };
     allowedIngress = mkOption {
       type = types.listOf types.str;
@@ -111,31 +112,32 @@ in
       allowedIngress = cfg.allowedIngress;
     };
 
-    # The namespace restarts when a Surfshark secret changes.
+    # The namespace restarts when the Surfshark key changes.
     sops.secrets.surfshark_private_key.restartUnits = [ "surf.service" ];
-    sops.secrets.surfshark_address.restartUnits = [ "surf.service" ];
 
     systemd.services.surf = {
       preStart = ''
-        set -u
+        set -eu
         umask 077
         ip=$(${getent} ahostsv4 ${lib.escapeShellArg cfg.endpointHost} | ${awk} 'NR == 1 { print $1 }') || true
         if [ -z "$ip" ]; then
           echo "surf: "${lib.escapeShellArg cfg.endpointHost}" does not resolve (yet); retrying in 30 s" >&2
           exit 1
         fi
-        address=$(cat ${lib.escapeShellArg cfg.addressFile})
-        allowed="0.0.0.0/0"
-        case "$address" in *:*) allowed="0.0.0.0/0, ::/0" ;; esac
+        key=$(cat ${lib.escapeShellArg cfg.privateKeyFile})
+        if [ -z "$key" ]; then
+          echo "surf: the private key file "${lib.escapeShellArg cfg.privateKeyFile}" is empty" >&2
+          exit 1
+        fi
         {
           echo "[Interface]"
-          echo "PrivateKey = $(cat ${lib.escapeShellArg cfg.privateKeyFile})"
-          echo "Address = $address"
+          echo "PrivateKey = $key"
+          echo "Address = ${cfg.address}"
           echo "DNS = ${lib.concatStringsSep ", " cfg.dns}"
           echo
           echo "[Peer]"
           echo "PublicKey = ${cfg.publicKey}"
-          echo "AllowedIPs = $allowed"
+          echo "AllowedIPs = ${if lib.hasInfix ":" cfg.address then "0.0.0.0/0, ::/0" else "0.0.0.0/0"}"
           echo "Endpoint = $ip:${toString cfg.endpointPort}"
           echo "PersistentKeepalive = 25"
         } > /run/surf/wg.conf.new

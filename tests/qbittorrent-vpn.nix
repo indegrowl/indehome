@@ -49,10 +49,8 @@ pkgs.testers.runNixOSTest {
         publicKey = vpnPublicKey;
         dns = [ "10.14.0.1" ];
         privateKeyFile = "/etc/surf-test/private_key";
-        addressFile = "/etc/surf-test/address";
       };
       environment.etc."surf-test/private_key" = { text = laptopKey.privateKey; mode = "0400"; };
-      environment.etc."surf-test/address".text = "10.14.0.2/16";
 
       # The test system's dhcpcd must leave the namespace's links alone (the laptop runs NetworkManager).
       networking.dhcpcd.denyInterfaces = [ "surf-br" "veth-surf*" ];

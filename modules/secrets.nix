@@ -12,7 +12,6 @@ let
     "rclone_client_secret"
     "rclone_token"
     "surfshark_private_key"
-    "surfshark_address"
     "qbittorrent_password"
     "qbittorrent_password_pbkdf2"
   ];

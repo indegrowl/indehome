@@ -15,7 +15,8 @@ chk vpnNamespaces.surf.wireguardConfigFile '"/run/surf/wg.conf"'
 has vpnNamespaces.surf.allowedIngress '"192.168.1.0/24"'
 hasnt vpnNamespaces.surf.allowedIngress '10.77'
 has sops.secrets.surfshark_private_key.restartUnits surf.service
-has sops.secrets.surfshark_address.restartUnits surf.service
+chk indehome.surfshark.address '"10.14.0.2/16"'
+hasnt sops.secrets surfshark_address  # not a secret (every Surfshark client gets it)
 # VPN-Confinement turns on forwarding: the forward filter is on, and only allowedIngress may enter surf-br.
 chk networking.firewall.filterForward true
 # The home LAN and the bridge (host apps reaching qBittorrent), nothing else.
