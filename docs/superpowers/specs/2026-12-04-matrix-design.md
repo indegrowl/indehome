@@ -38,7 +38,7 @@ The goal, in the owner's words: **host Matrix, create two accounts, create a cha
 ## Decided
 
 - **Domain: the owner's existing domain (in `secrets.yml`, written here as `<domain>`), permanently. (owner)** Matrix IDs contain the domain and can't be renamed. Registration runs to September 2027; at renewal the owner decides between about Rs 1499/year and a cheaper registrar. The domain stays either way.
-- **The domain stays in `secrets.yml`, never written in the public repo, this document included. (owner)** It is already in the media stack spec on `main` (pushed before this decision); removing it there is the owner's call. It is templated into Synapse, MAS, the `.well-known` file and the Caddyfile at runtime; the VM test uses a stand-in domain. `scripts/check-public.sh` is extended so a commit containing the domain fails the check.
+- **The domain stays in `secrets.yml`, never written in the public repo, this document included. (owner)** It is already in the media stack spec on `main` (pushed before this decision); the owner chose to leave that as it is (2026-12-04). It is templated into Synapse, MAS, the `.well-known` file and the Caddyfile at runtime; the VM test uses a stand-in domain. `scripts/check-public.sh` is extended so a commit containing the domain fails the check.
 - **Accounts (owner):** `@indegrowl:<domain>` (the owner) and `@lunastixx:<domain>` (Bhavana). Both permanent.
 - **Server: Synapse with Postgres, native NixOS services. (owner)** Postgres will be shared with Immich and Outline later.
 - **Logins: Matrix Authentication Service (MAS). (Claude's call)** Element X expects it; password login works through it. NixOS 26.11 has `services.matrix-authentication-service`. **(checked 2026-12-04: nixpkgs pin `ddb397f`, Synapse 1.165.0, MAS 1.30.0)**
@@ -116,7 +116,7 @@ pa runs on the VPS and stays there **(owner)**; its stages change only `../pa`.
 
 ## Phase 2: the chat
 
-Phase 2 gets its own short plan after phase 1 is built; these are its decisions.
+Phase 2 gets its own plan after phase 1 is built and the owner's first export is done (owner, 2026-12-04: the first export was started that day; it serves the dry runs and the measuring, not the final import). These are its decisions so far.
 
 ### The importer
 - A small program in this repo **(Claude's call: Python, like pa and the repo's existing scripts)**, run by hand on the laptop. It registers with Synapse as an appservice allowed to post as `@indegrowl` and `@lunastixx` (non-exclusive namespace), and posts each message with its original timestamp.
