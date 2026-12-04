@@ -1,0 +1,408 @@
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import _path  # noqa: F401
+import fake_synapse
+from client import Client, ServerError, UploadTooLarge
+from fake_synapse import FakeSynapse
+from fixtures import make_msgstore, make_telegram_export
+from importer import check, finish, run, start, txn_id
+from model import Media, Message, merge
+from state import State
+from telegram import read_telegram
+from whatsapp import read_whatsapp
+
+OWNER = f"@indegrowl:{fake_synapse.SERVER}"
+BHAVANA = f"@lunastixx:{fake_synapse.SERVER}"
+MXID = {"owner": OWNER, "bhavana": BHAVANA}
+MAIN = Path(__file__).resolve().parents[2] / "pkgs" / "matrix-import"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.fake = FakeSynapse()
+        self.addCleanup(self.fake.close)
+        self.people = make_telegram_export(self.dir / "telegram")
+        (self.dir / "wa").mkdir()
+        self.chats = make_msgstore(self.dir / "msgstore.db", self.dir / "wa")
+        self.state = State(self.dir / "state.sqlite")
+        self.addCleanup(self.state.db.close)
+        self.sleeps = []
+
+    def client(self, **kw):
+        kw.setdefault("sleep", self.sleeps.append)
+        return Client(self.fake.url, fake_synapse.TOKEN, **kw)
+
+    def messages(self):
+        return list(merge(read_whatsapp(self.dir / "msgstore.db", self.dir / "wa", self.chats),
+                          read_telegram(self.dir / "telegram", self.people)))
+
+    def import_all(self, c=None, **kw):
+        c = c or self.client()
+        msgs = self.messages()
+        room = start(c, self.state)
+        last = run(c, self.state, room, msgs, total=len(msgs), progress=lambda s: None, **kw)
+        return c, room, msgs, last
+
+    def assert_complete(self, room, msgs):
+        tags = [e["content"]["org.indehome.import"]["id"] for e in self.fake.tagged(room)]
+        self.assertEqual(tags, [m.source_id for m in msgs])
+        seen = [(e["content"]["org.indehome.import"]["id"], e["content"]["org.indehome.import"]["part"])
+                for e in self.fake.events(room)]
+        self.assertEqual(len(seen), len(set(seen)))
+
+
+class ImportTests(Base):
+    def test_import_end_to_end(self):
+        c, room, msgs, last = self.import_all()
+        finish(c, self.state, room, last)
+        self.assertEqual(c.server_name, fake_synapse.SERVER)
+        self.assert_complete(room, msgs)
+        by_id = {}
+        for e in self.fake.events(room):
+            t = e["content"]["org.indehome.import"]
+            by_id[(t["id"], t["part"])] = e
+        for m in msgs:
+            ev = by_id[(m.source_id, "msg")]
+            self.assertEqual(ev["origin_server_ts"], m.ts)
+            self.assertEqual(ev["sender"], MXID[m.sender])
+            self.assertEqual(self.state.event(room, m.source_id, "msg"), ev["event_id"])
+            if m.reply_to:
+                target = by_id[(m.reply_to, "msg")]["event_id"]
+                self.assertEqual(ev["content"]["m.relates_to"]["m.in_reply_to"]["event_id"], target)
+            if m.edited_ts:
+                ed = by_id[(m.source_id, "edit")]
+                self.assertEqual(ed["origin_server_ts"], m.edited_ts)
+                self.assertEqual(ed["sender"], MXID[m.sender])
+                self.assertEqual(ed["content"]["m.relates_to"],
+                                 {"rel_type": "m.replace", "event_id": ev["event_id"]})
+            for i, r in enumerate(m.reactions):
+                rx = by_id[(m.source_id, f"reaction:{i}")]
+                self.assertEqual(rx["type"], "m.reaction")
+                self.assertEqual(rx["sender"], MXID[r.sender])
+                self.assertEqual(rx["origin_server_ts"], max(r.ts, m.ts))
+                self.assertEqual(rx["content"]["m.relates_to"]["event_id"], ev["event_id"])
+            if m.media and m.media.path and not m.media.missing:
+                self.assertIn(ev["content"]["url"], self.fake.media)
+                self.assertEqual(self.fake.media[ev["content"]["url"]], m.media.path.read_bytes())
+        self.assertTrue(any(m.reply_to for m in msgs) and any(m.edited_ts for m in msgs)
+                        and any(m.reactions for m in msgs))
+        files = {hashlib.sha256(m.media.path.read_bytes()).hexdigest()
+                 for m in msgs if m.media and m.media.path and not m.media.missing}
+        uploads = self.fake.of("POST", "/_matrix/media/v3/upload")
+        self.assertEqual(len(uploads), len(files))
+        self.assertLess(len(files), sum(1 for m in msgs if m.media and m.media.path))
+        for u in uploads:
+            self.assertNotIn("filename", u["query"])
+            self.assertNotIn("SECRET", u["raw_path"])
+            self.assertIn(u["user"], (OWNER, BHAVANA))
+        # every request as a user names it; ts only on sends; transaction IDs as specified
+        for r in self.fake.requests:
+            if r["path"] != "/_matrix/client/v3/account/whoami":
+                self.assertIn(r["user"], (OWNER, BHAVANA), r["path"])
+            self.assertEqual("ts" in r["query"], "/send/" in r["path"], r["path"])
+        sends = self.fake.of("PUT", "/send/")
+        first = sends[0]
+        self.assertEqual(first["path"].rsplit("/", 1)[1],
+                         txn_id(room, msgs[0].source_id, "msg"))
+        self.assertEqual(txn_id(room, "x", "msg"),
+                         hashlib.sha256(f"{room}\0x\0msg".encode()).hexdigest())
+        self.assertTrue(self.state.finished(room))
+
+    def test_room_rules(self):
+        c = self.client()
+        room = start(c, self.state)
+        create = self.fake.of("POST", "/createRoom")
+        self.assertEqual(len(create), 1)
+        body = create[0]["body"]
+        self.assertEqual(create[0]["user"], OWNER)
+        self.assertEqual(body["preset"], "trusted_private_chat")
+        self.assertIs(body["is_direct"], True)
+        self.assertEqual(body["invite"], [BHAVANA])
+        self.assertNotIn("name", body)
+        self.assertNotIn("topic", body)
+        types = {s["type"]: s["content"] for s in body.get("initial_state", [])}
+        self.assertNotIn("m.room.encryption", types)
+        self.assertNotIn("m.room.avatar", types)
+        self.assertEqual(types["m.room.history_visibility"], {"history_visibility": "shared"})
+        self.assertIn(BHAVANA, self.fake.rooms[room]["members"])
+        self.assertEqual(self.fake.account_data[(OWNER, "m.direct")], {BHAVANA: [room]})
+        self.assertEqual(self.fake.account_data[(BHAVANA, "m.direct")], {OWNER: [room]})
+        self.assertEqual(self.state.room(), room)
+        # a second start reuses the unfinished room and keeps m.direct unique
+        self.assertEqual(start(self.client(), self.state), room)
+        self.assertEqual(len(self.fake.of("POST", "/createRoom")), 1)
+        self.assertEqual(self.fake.account_data[(OWNER, "m.direct")], {BHAVANA: [room]})
+
+    def test_direct_keeps_existing_entries(self):
+        self.fake.account_data[(OWNER, "m.direct")] = {BHAVANA: ["!old:x"], "@z:x": ["!z:x"]}
+        room = start(self.client(), self.state)
+        self.assertEqual(self.fake.account_data[(OWNER, "m.direct")],
+                         {BHAVANA: ["!old:x", room], "@z:x": ["!z:x"]})
+
+    def test_muted_then_unmuted(self):
+        c, room, msgs, last = self.import_all()
+        finish(c, self.state, room, last)
+        reqs = self.fake.requests
+        idx = [i for i, r in enumerate(reqs) if "/send/" in r["path"]]
+        mutes = [i for i, r in enumerate(reqs)
+                 if r["method"] == "PUT" and r["path"].endswith(f"/pushrules/global/room/{room}")]
+        unmutes = [i for i, r in enumerate(reqs)
+                   if r["method"] == "DELETE" and "/pushrules/global/room/" in r["path"]]
+        self.assertEqual({reqs[i]["user"] for i in mutes}, {OWNER, BHAVANA})
+        self.assertEqual({reqs[i]["user"] for i in unmutes}, {OWNER, BHAVANA})
+        self.assertTrue(all(reqs[i]["body"] == {"actions": []} for i in mutes))
+        self.assertLess(max(mutes), min(idx))
+        self.assertGreater(min(unmutes), max(idx))
+        self.assertEqual(self.fake.push_rules, {})
+        last_ev = self.fake.events(room)[-1]["event_id"]
+        self.assertEqual(last, last_ev)
+        for u in (OWNER, BHAVANA):
+            self.assertEqual(self.fake.read_markers[(u, room)],
+                             {"m.fully_read": last_ev, "m.read": last_ev})
+
+    def test_resume_after_unrecorded_send(self):
+        self.fake.drop_send = 10
+        with self.assertRaises(ServerError):
+            self.import_all(self.client(retries=0))
+        self.assertEqual(len(self.fake.of("PUT", "/send/")), 10)
+        tenth = self.fake.of("PUT", "/send/")[9]
+        room = self.state.room()
+        c, room2, msgs, last = self.import_all()
+        self.assertEqual(room2, room)
+        self.assertEqual(self.fake.of("PUT", "/send/")[10]["path"], tenth["path"])
+        self.assert_complete(room, msgs)
+        self.assertEqual(len(self.fake.events(room)),
+                         sum(1 + bool(m.edited_ts) + len(m.reactions) for m in msgs))
+
+    def test_dropped_response_retried_in_the_same_run(self):
+        self.fake.drop_send = 3
+        c, room, msgs, last = self.import_all()
+        self.assert_complete(room, msgs)
+        self.assertEqual(self.sleeps, [1])
+
+    def test_stop_after_then_resume(self):
+        c, room, msgs, last = self.import_all(stop_after=7)
+        self.assertIsNone(last)
+        self.assertEqual(len(self.fake.tagged(room)), 7)
+        self.assertEqual(self.state.count(room, "whatsapp") + self.state.count(room, "telegram"), 7)
+        c, room, msgs, last = self.import_all()
+        self.assertIsNotNone(last)
+        self.assert_complete(room, msgs)
+        # a third run after everything is posted sends nothing and still knows the last event
+        n = len(self.fake.requests)
+        c, room, msgs, last2 = self.import_all()
+        self.assertEqual(last2, last)
+        self.assertEqual(len(self.fake.of("PUT", "/send/")),
+                         len([r for r in self.fake.requests[:n] if "/send/" in r["path"]]))
+
+    def test_reply_to_unknown_target_is_plain(self):
+        m = Message(source="telegram", source_id="telegram:900", seq=900, sender="owner",
+                    ts=5, kind="text", text="SECRET-x", reply_to="telegram:899")
+        c = self.client()
+        room = start(c, self.state)
+        run(c, self.state, room, [m], total=1, progress=lambda s: None)
+        ev = self.fake.tagged(room)[0]
+        self.assertNotIn("m.relates_to", ev["content"])
+
+    def test_retries_then_stops_on_server_errors(self):
+        c = self.client()
+        room = start(c, self.state)
+        msgs = self.messages()
+        self.fake.fail_next(3, 502)
+        run(c, self.state, room, msgs[:3], total=3, progress=lambda s: None)
+        self.assertEqual(self.sleeps, [1, 2, 4])
+        self.assertEqual(len(self.fake.tagged(room)), 3)
+        self.sleeps.clear()
+        self.fake.fail_next(10**6, 502)
+        with self.assertRaises(ServerError) as cm:
+            run(c, self.state, room, msgs, total=len(msgs), progress=lambda s: None)
+        self.assertIn(msgs[2].source_id, str(cm.exception))
+        self.assertEqual(self.sleeps, [1, 2, 4, 8, 16, 32, 60, 60])
+        self.assertEqual(self.state.count(room, "whatsapp") + self.state.count(room, "telegram"), 3)
+        self.fake.fail_next(0)
+        run(c, self.state, room, msgs, total=len(msgs), progress=lambda s: None)
+        self.assert_complete(room, msgs)
+
+    def test_client_errors_stop_at_once(self):
+        c = self.client()
+        room = start(c, self.state)
+        self.fake.fail_next(1, 403)
+        with self.assertRaises(ServerError) as cm:
+            run(c, self.state, room, self.messages(), total=1, progress=lambda s: None)
+        self.assertEqual(self.sleeps, [])
+        self.assertIn("403", str(cm.exception))
+
+    def test_connection_refused_retried(self):
+        c = self.client()
+        room = start(c, self.state)
+        self.fake.refuse = 2
+        run(c, self.state, room, self.messages()[:1], total=1, progress=lambda s: None)
+        self.assertEqual(self.sleeps, [1, 2])
+        with self.assertRaises(ServerError):
+            Client("http://127.0.0.1:9", fake_synapse.TOKEN, retries=2, sleep=self.sleeps.append)
+
+    def test_honours_429_retry_after(self):
+        c = self.client()
+        room = start(c, self.state)
+        self.fake.limit, self.fake.limit_ms = 1, 1500
+        run(c, self.state, room, self.messages()[:1], total=1, progress=lambda s: None)
+        self.assertEqual(self.sleeps, [1.5])
+        self.assertEqual(len(self.fake.tagged(room)), 1)
+
+    def test_upload_too_large(self):
+        small, big = self.dir / "small.bin", self.dir / "big.bin"
+        small.write_bytes(b"1234")
+        big.write_bytes(b"12345678901")
+
+        def media(p):
+            return Media(kind="file", path=p, mimetype=None, name="SECRET-n", size=p.stat().st_size,
+                         width=None, height=None, duration_ms=None, missing=None)
+        msgs = [Message(source="telegram", source_id=f"telegram:{i}", seq=i, sender="owner",
+                        ts=i, kind="media", media=media(p))
+                for i, p in enumerate([small, big, small], 1)]
+        c = self.client(max_upload=10)
+        room = start(c, self.state)
+        with self.assertRaises(UploadTooLarge) as cm:
+            run(c, self.state, room, msgs, total=3, progress=lambda s: None)
+        self.assertEqual(str(cm.exception), "telegram:2")
+        self.assertEqual([e["content"]["org.indehome.import"]["id"] for e in self.fake.tagged(room)],
+                         ["telegram:1"])
+        self.assertEqual(len(self.fake.of("POST", "/upload")), 1)
+
+    def test_progress_eta_with_fake_clock(self):
+        room = "!p:x"
+        self.state.add_room(room)
+        msgs = [Message(source="telegram", source_id=f"telegram:{i}", seq=i, sender="owner",
+                        ts=86400 * 1000 * 400 + i, kind="text", text="SECRET-t")
+                for i in range(2500)]
+        for m in msgs:
+            self.state.record(room, m.source_id, "msg", f"$e{m.seq}")
+        times = iter([0.0, 100.0, 150.0, 200.0])
+        lines = []
+        last = run(None, self.state, room, msgs, total=1_000_000, progress=lines.append,
+                   clock=lambda: next(times))
+        self.assertEqual(last, "$e2499")
+        self.assertEqual(lines, [
+            "1000/1000000 1971-02 10.0/s ETA 27h45m",
+            "2000/1000000 1971-02 20.0/s ETA 13h52m",
+            "2500/1000000 1971-02 10.0/s ETA 27h43m",
+        ])
+
+
+class CheckTests(Base):
+    def expected(self, msgs):
+        return {s: sum(1 for m in msgs if m.source == s) for s in ("telegram", "whatsapp")}
+
+    def test_check_counts(self):
+        c, room, msgs, last = self.import_all()
+        finish(c, self.state, room, last)
+        exp = self.expected(msgs)
+        res = check(c, self.state, room, exp)
+        self.assertEqual(res["telegram"], {"source": exp["telegram"], "state": exp["telegram"],
+                                           "room": exp["telegram"]})
+        self.assertEqual(res["whatsapp"], {"source": exp["whatsapp"], "state": exp["whatsapp"],
+                                           "room": exp["whatsapp"]})
+        self.assertEqual(res["duplicates"], [])
+        vo = sum(1 for m in msgs if m.media and m.media.missing == "view_once")
+        de = sum(1 for m in msgs if m.media and m.media.missing == "deleted")
+        self.assertEqual(res["placeholders"], {"view_once": vo, "deleted": de})
+        self.assertTrue(vo and de)
+        c.page_size = 7  # check pages through /messages
+        self.assertEqual(check(c, self.state, room, exp), res)
+        dup = dict(self.fake.tagged(room)[3]["content"])
+        self.fake.inject(room, OWNER, "m.room.message", dup)
+        res = check(c, self.state, room, exp)
+        self.assertEqual(res["duplicates"], [f"{dup['org.indehome.import']['id']} msg"])
+
+
+class CliTests(Base):
+    def config(self, limit=None):
+        token = self.dir / "as_token"
+        token.write_text(fake_synapse.TOKEN + "\n")
+        cfg = {"homeserver": self.fake.url, "as_token_file": str(token),
+               "state": str(self.dir / "cli-state.sqlite"),
+               "telegram": {"export": str(self.dir / "telegram"), "people": self.people},
+               "whatsapp": {"db": str(self.dir / "msgstore.db"), "media_root": str(self.dir / "wa"),
+                            "chats": self.chats},
+               "limit": limit}
+        path = self.dir / "config.json"
+        path.write_text(json.dumps(cfg))
+        return path
+
+    def cli_state(self):
+        s = State(self.dir / "cli-state.sqlite")
+        self.addCleanup(s.db.close)
+        return s
+
+    def cli(self, cfg, *args):
+        p = subprocess.run([sys.executable, str(MAIN), *args, "--config", str(cfg)],
+                           capture_output=True, text=True, timeout=120)
+        for out in (p.stdout, p.stderr):
+            self.assertNotIn("SECRET", out)
+            self.assertNotIn("Traceback", out)
+        return p
+
+    def test_output_never_contains_text(self):
+        cfg = self.config()
+        p = self.cli(cfg, "measure")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertIn("free_bytes", out)
+        self.assertGreater(out["media_bytes"], 0)
+        p = self.cli(cfg, "import", "--stop-after", "5")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        room = self.cli_state().room()
+        self.assertEqual(len(self.fake.tagged(room)), 5)
+        p = self.cli(cfg, "import")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(self.fake.tagged(room)), len(self.messages()))
+        p = self.cli(cfg, "check")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        res = json.loads(p.stdout)
+        self.assertEqual(res["duplicates"], [])
+        # a planted duplicate makes check fail
+        dup = dict(self.fake.tagged(room)[0]["content"])
+        self.fake.inject(room, OWNER, "m.room.message", dup)
+        p = self.cli(cfg, "check")
+        self.assertEqual(p.returncode, 1)
+
+    def test_limit(self):
+        cfg = self.config(limit=3)
+        p = self.cli(cfg, "import")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        room = self.cli_state().db.execute(
+            "SELECT room_id FROM rooms").fetchone()[0]
+        ids = [e["content"]["org.indehome.import"]["id"] for e in self.fake.tagged(room)]
+        self.assertEqual(sorted(ids), sorted(
+            [m.source_id for m in self.messages() if m.source == "whatsapp"][:3]
+            + [m.source_id for m in self.messages() if m.source == "telegram"][:3]))
+        self.assertEqual(self.cli(cfg, "check").returncode, 0)
+        p = self.cli(cfg, "import", "--limit", "4")
+        self.assertNotEqual(p.returncode, 0)  # the room is finished: nothing to resume
+
+    def test_errors_are_one_line_and_content_free(self):
+        cfg = self.config()
+        self.fake.fail_next(10**6, 403)
+        p = self.cli(cfg, "import")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(len(p.stderr.strip().splitlines()), 1, p.stderr)
+        self.fake.fail_next(0)
+        people = json.loads(cfg.read_text())
+        people["telegram"]["people"] = {"user111": "owner"}
+        cfg.write_text(json.dumps(people))
+        p = self.cli(cfg, "import")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(len(p.stderr.strip().splitlines()), 1, p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
