@@ -5,8 +5,8 @@ REPO=$(cd "$(dirname "$0")/.." && pwd); cd "$REPO"
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 # Fake values are assembled at runtime so this file itself never contains them once tracked.
-SSID="FakeNet_"; SSID+="Test99"; IP="203.0.113."; IP+="77"
-export SECRETS_CMD="printf 'wifi_ssid: $SSID\nwg_endpoint: $IP:51820\nwifi_psk: \"\"\n'"
+SSID="FakeNet_"; SSID+="Test99"; IP="203.0.113."; IP+="77"; D="chat-stand-in"; D+=".test"
+export SECRETS_CMD="printf 'wifi_ssid: $SSID\nwg_endpoint: $IP:51820\nwifi_psk: \"\"\nmatrix_domain: $D\n'"
 
 out=$(scripts/check-public.sh 2>&1); rc=$?
 check clean_repo_passes '[ $rc -eq 0 ]'
@@ -38,6 +38,26 @@ T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scrip
   && git rm -q old.txt && git commit -qm unleak )
 out=$("$T/clone/scripts/check-public.sh" 2>&1); rc=$?
 check value_in_history_fails '[ $rc -ne 0 ] && grep -q wifi_ssid <<<"$out"'
+rm -rf "$T"
+
+# matrix_domain: checked everywhere except the history and the one media-spec file (exception list).
+echo "chat server at $D" > $scratch && git add -N $scratch
+out=$(scripts/check-public.sh 2>&1); rc=$?
+check domain_in_new_file_fails '[ $rc -ne 0 ] && grep -q matrix_domain <<<"$out" && ! grep -q "$D" <<<"$out"'
+git rm -q --cached $scratch; rm -f $scratch
+
+SPEC=docs/superpowers/specs/2026-12-04-media-stack-design.md
+T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scripts/"
+( cd "$T/clone" && echo "domain is $D" >> $SPEC && git commit -qam "domain in media spec" )
+out=$("$T/clone/scripts/check-public.sh" 2>&1); rc=$?
+check domain_in_media_spec_allowed '[ $rc -eq 0 ]'
+rm -rf "$T"
+
+T=$(mktemp -d); git clone -q "$REPO" "$T/clone"; cp scripts/*.sh "$T/clone/scripts/"
+( cd "$T/clone" && echo "domain is $D" > old.txt && git add old.txt && git commit -qm leak \
+  && git rm -q old.txt && git commit -qm unleak )
+out=$("$T/clone/scripts/check-public.sh" 2>&1); rc=$?
+check domain_in_history_allowed '[ $rc -eq 0 ]'
 rm -rf "$T"
 
 echo "$fails failed"; [ $fails -eq 0 ]

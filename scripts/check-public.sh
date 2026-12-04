@@ -31,12 +31,18 @@ printf '%s\n' "$pairs" | scripts/nix.sh sh -c '
   top=$(nix build .#nixosConfigurations.indehome.config.system.build.toplevel --no-link --print-out-paths 2>/tmp/build.log) \
     || { tail -20 /tmp/build.log; echo "check-public: the system does not build"; exit 1; }
   bad=0
+  # Exceptions the owner approved: name<TAB>path. For a listed secret the history check is skipped
+  # and that one file is ignored in the tracked-file check; everything else is still checked.
+  # matrix_domain: the domain is already in the media spec and the history, and is left there.
+  exceptions="matrix_domain	docs/superpowers/specs/2026-12-04-media-stack-design.md"
+  excepted_path() { printf "%s\n" "$exceptions" | while IFS="	" read -r n p; do [ "$n" = "$1" ] && echo "$p"; done || true; }
   while IFS="	" read -r name value; do
     [ -n "$name" ] || continue
-    if git grep -qF -- "$value"; then
+    skip=$(excepted_path "$name")
+    if git grep -qF -- "$value" -- . ${skip:+":!$skip"}; then
       echo "LEAK: $name appears in a tracked file"; bad=1
     fi
-    if git rev-list --all | xargs -r git grep -qF -- "$value" 2>/dev/null; then
+    if [ -z "$skip" ] && git rev-list --all | xargs -r git grep -qF -- "$value" 2>/dev/null; then
       echo "LEAK: $name appears in the commit history"; bad=1
     fi
     if grep -RqF -- "$value" "$top/etc" 2>/dev/null; then
