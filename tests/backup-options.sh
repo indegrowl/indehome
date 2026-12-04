@@ -9,4 +9,5 @@ chk services.restic.backups.drive.timerConfig.OnCalendar '"03:00"'
 chk services.restic.backups.drive.timerConfig.Persistent true
 chk systemd.timers.restic-check-drive.timerConfig.OnCalendar '"monthly"'
 nix eval --json $c.services.restic.backups.drive.exclude 2>/dev/null | grep -qF '/home/*/.cache' && echo "ok   caches excluded" || { echo "FAIL caches excluded"; r=1; }
+nix eval --raw "$c.sops.templates.\"rclone.conf\".content" 2>/dev/null | grep -qx 'scope = drive' && echo "ok   full Drive scope" || { echo "FAIL full Drive scope"; r=1; }
 exit $r

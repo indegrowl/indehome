@@ -1,5 +1,6 @@
 # Nightly backup of repo checkout (/var/lib/comin), config/state (/var/lib) and data
-# (/home, including /home/home/data) to Google Drive. Media (/srv/media) is not backed up.
+# (/home, including /home/home/data) to Google Drive, through the owner's own Google Cloud OAuth
+# client with full Drive access (owner's choice). Media (/srv/media) is not backed up.
 { config, pkgs, ... }:
 let
   s = config.sops.secrets;
@@ -9,7 +10,7 @@ in
   sops.templates."rclone.conf".content = ''
     [gdrive]
     type = drive
-    scope = drive.file
+    scope = drive
     client_id = ${config.sops.placeholder.rclone_client_id}
     client_secret = ${config.sops.placeholder.rclone_client_secret}
     token = ${config.sops.placeholder.rclone_token}
