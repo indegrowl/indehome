@@ -5,7 +5,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd); cd "$REPO"
 fails=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 # Fake values are assembled at runtime so this file itself never contains them once tracked.
-SSID="FakeNet_"; SSID+="Test99"; IP="203.0.113."; IP+="77"; D="chat-stand-in"; D+=".test"
+SSID="FakeNet_"; SSID+="Test99"; IP="203.0.113."; IP+="77"; D="matrix.chat-stand-in"; D+=".test"
 BASE="printf 'wifi_ssid: $SSID\nwg_endpoint: $IP:51820\nwifi_psk: \"\"\nmatrix_domain: $D\n'"
 export SECRETS_CMD=$BASE
 

@@ -90,7 +90,7 @@ install_caddy_snippet() {
   return 0
 }
 
-valid_domain() {
+valid_name() {
   [[ $1 =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]
 }
 
@@ -327,17 +327,17 @@ apply() {
   else echo "Changed:"; printf '  %s\n' "${changed[@]}"; fi
   echo
   echo "If your provider's web panel has a firewall for this server, allow TCP 80 and 443 inbound there."
-  echo "Set the DNS records (A for NAME and account.NAME) if you have not yet; see docs/vps-matrix.md."
+  echo "Set the DNS records (A for $d and account.$d) if you have not yet; see docs/vps-matrix.md."
 }
 
 main() {
   [ $# -eq 2 ] || usage
   [[ $EXTRA_TCP$EXTRA_UDP =~ ^[0-9\ ]*$ ]] || { echo "EXTRA_TCP / EXTRA_UDP take port numbers only." >&2; exit 2; }
-  local cmd=$1 domain=$2
-  valid_domain "$domain" || { echo "Bad server name: '$domain'" >&2; exit 2; }
+  local cmd=$1 name=$2
+  valid_name "$name" || { echo "Bad server name: '$name'" >&2; exit 2; }
   case $cmd in
-    caddyfile) caddyfile "$domain" ;;
-    apply) apply "$domain" ;;
+    caddyfile) caddyfile "$name" ;;
+    apply) apply "$name" ;;
     survey) survey ;;
     nftrules) nft_rules ;;
     *) usage ;;

@@ -178,7 +178,7 @@ Nodes: `laptop` (imports `secrets.nix`, `postgres.nix`, `matrix.nix`; nftables f
 - Modify: `scripts/check-public.sh`
 - Modify: `tests/check-public.sh`
 
-`matrix_domain` is checked like every other secret: in tracked files, in the whole history and in the built system. **(Changed 2026-12-04 with the owner's server-name decision.)** The value is now the server name `matrix.<domain>`, which has never been committed (the bare domain in `docs/superpowers/specs/2026-12-04-media-stack-design.md` is a different string), so the check needs no exception. The earlier `name<TAB>path` exception list (skip the history and the media spec for `matrix_domain`) was removed with it.
+`matrix_domain` is checked like every other secret: in tracked files, in the whole history and in the built system. **(Changed 2026-12-04 with the owner's server-name decision.)** The value is now the server name `matrix.<domain>`, which was never on a pushed branch (the bare domain in `docs/superpowers/specs/2026-12-04-media-stack-design.md` is a different string), so the check needs no exception. The local pre-squash backup branch that held it is deleted before the secrets are set (Task 6 step 1), and `check-public`, which walks all local refs, proves no local ref contains it. The earlier `name<TAB>path` exception list (skip the history and the media spec for `matrix_domain`) was removed with it.
 
 - [ ] **Step 1: Add tests to `tests/check-public.sh`,** with a fake `matrix_domain` value assembled at runtime:
   - `domain_in_new_file_fails`: a new tracked file containing it fails and names `matrix_domain`, without printing the value.
@@ -193,7 +193,7 @@ Nodes: `laptop` (imports `secrets.nix`, `postgres.nix`, `matrix.nix`; nftables f
 
 No new code. **Guided live, one step at a time (owner, 2026-12-04):** Claude gives the owner a single step in chat, with exactly what to do and what they should see. Claude waits for the owner's result before giving the next step. If the result differs from what was expected, stop and sort it out before going on. Never hand over a list or point the owner at `docs/vps-matrix.md` to work through alone: the doc stays as a reference. Anything Claude can run itself (deploys, checks on the laptop, `check-public`) Claude runs and reports.
 
-- [ ] **Step 1: Secrets.** Set each value with `scripts/secrets.sh set NAME`:
+- [ ] **Step 1: Secrets.** First confirm the local pre-squash backup branch (`backup/matrix-design-before-squash`, never pushed) is deleted: it holds the server name in its history. `check-public` walks all local refs, so after `matrix_domain` is set it must pass. Set each value with `scripts/secrets.sh set NAME`:
   - `matrix_domain` from the owner: the server name, `matrix.<domain>` (not the bare domain).
   - `matrix_mas_secret` from `openssl rand -hex 32`.
   - `mas_encryption_key` from `openssl rand -hex 32`.
