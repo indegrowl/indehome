@@ -74,18 +74,23 @@ for k in public_base homeserver; do
   case "$v" in https://unset.invalid/|unset.invalid) echo "ok   MAS store config $k is the stand-in" ;; *) echo "FAIL MAS store config $k = $v"; r=1 ;; esac
 done
 # The accounts unit: once MAS is up, as MAS's own (dynamic) user, passwords only as credentials.
+# Only a timer starts it, so a switch never waits on MAS.
 a=systemd.services.matrix-accounts
 chk $a.serviceConfig.Type '"oneshot"'
-chk $a.serviceConfig.RemainAfterExit true
+hasnt $a.serviceConfig Restart
+hasnt $a.serviceConfig RemainAfterExit
+hasnt $a.unitConfig StartLimit
+chk $a.wantedBy '[]'
+hasnt systemd.targets.multi-user.wants matrix-accounts
+hasnt 'sops.secrets.matrix_password_indegrowl.restartUnits' matrix-accounts
+hasnt 'sops.secrets.matrix_password_lunastixx.restartUnits' matrix-accounts
+chk systemd.timers.matrix-accounts.wantedBy '["timers.target"]'
+chk systemd.timers.matrix-accounts.timerConfig.OnBootSec '"2min"'
+chk systemd.timers.matrix-accounts.timerConfig.OnUnitInactiveSec '"15min"'
 chk $a.serviceConfig.DynamicUser true
 chk $a.serviceConfig.User '"matrix-authentication-service"'
-chk $a.serviceConfig.Restart '"on-failure"'
-chk $a.serviceConfig.RestartSec '"30s"'
-chk $a.unitConfig.StartLimitIntervalSec 3600
-chk $a.unitConfig.StartLimitBurst 30
 has $a.after matrix-authentication-service.service
 has $a.requires matrix-authentication-service.service
-has $a.wantedBy multi-user.target
 has $a.serviceConfig.LoadCredential 'password-indegrowl:/run/secrets/matrix_password_indegrowl'
 has $a.serviceConfig.LoadCredential 'password-lunastixx:/run/secrets/matrix_password_lunastixx'
 has $a.serviceConfig.LoadCredential 'config-0:/run/secrets/rendered/mas-runtime.yaml'

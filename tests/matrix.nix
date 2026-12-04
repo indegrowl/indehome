@@ -132,7 +132,6 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import json
     import shlex
-    import time
     from datetime import timedelta
     from urllib.parse import quote
 
@@ -182,8 +181,12 @@ pkgs.testers.runNixOSTest {
     start_all()
 
     with subtest("services_up"):
-        for unit in ["postgresql.service", "matrix-synapse.service", "matrix-authentication-service.service", "matrix-accounts.service"]:
+        for unit in ["postgresql.service", "matrix-synapse.service", "matrix-authentication-service.service", "matrix-accounts.timer"]:
             laptop.wait_for_unit(unit, timeout=timedelta(seconds=180))
+        # The accounts unit runs from its timer (2 min after boot); start it now that MAS is healthy.
+        laptop.wait_until_succeeds("curl -fsS http://127.0.0.1:8091/health", timeout=timedelta(seconds=60))
+        laptop.succeed("systemctl start matrix-accounts.service")
+        laptop.succeed("test \"$(systemctl show -p Result --value matrix-accounts.service)\" = success")
         laptop.succeed("journalctl -b -u matrix-accounts.service | grep -qx '.*created: indegrowl'")
         laptop.succeed("journalctl -b -u matrix-accounts.service | grep -qx '.*created: lunastixx'")
         vps.wait_for_unit("caddy.service")
@@ -266,28 +269,37 @@ pkgs.testers.runNixOSTest {
     with subtest("accounts_unit_never_resets_password"):
         new = "lunastixx-changed-in-the-app"
         laptop.succeed(f"mas-admin manage set-password --ignore-complexity lunastixx {new}")
-        laptop.succeed("systemctl restart matrix-accounts.service")
-        laptop.succeed("systemctl is-active matrix-accounts.service")
+        laptop.succeed("systemctl restart matrix-accounts.service")  # fails if the run fails
         laptop.succeed("journalctl -b -u matrix-accounts.service | grep -qx '.*exists: lunastixx'")
         token("lunastixx", new)
         code, body = login("lunastixx", pw["lunastixx"])
         assert code == 403, f"old password: {code} {body}"
         pw["lunastixx"] = new
 
-    with subtest("accounts_unit_while_mas_unhealthy"):
-        # MAS running but its health check refusing, as while it crash-loops: how long does a
-        # restart of the accounts unit (what a switch does when the unit changed) block?
+    with subtest("switch_never_waits_on_accounts"):
+        # Only the timer starts the accounts unit; nothing a switch starts waits on MAS.
+        laptop.succeed("systemctl is-active matrix-accounts.timer")
+        laptop.fail("systemctl show -p WantedBy --value matrix-accounts.service | grep -q multi-user.target")
+        laptop.fail("systemctl show -p Wants --value multi-user.target | grep -q matrix-accounts")
+        # MAS down, and unhealthy when the accounts run pulls it back up.
+        laptop.succeed("systemctl stop matrix-authentication-service.service matrix-accounts.timer")
         laptop.succeed("nft add table inet masdown; nft add chain inet masdown out '{ type filter hook output priority 0; }'; nft add rule inet masdown out tcp dport 8091 reject with tcp reset")
-        t0 = time.monotonic()
-        rc, _ = laptop.execute("timeout 20 systemctl restart matrix-accounts.service")
-        print(f"timeout 20 systemctl restart matrix-accounts: exit {rc} after {time.monotonic() - t0:.1f} s (124 = still blocked)")
-        laptop.sleep(duration=timedelta(seconds=80))  # past the 60 s health wait, inside the 30 s RestartSec
-        jobs = laptop.succeed("systemctl list-jobs --no-legend")
-        state = laptop.succeed("systemctl show -p ActiveState,SubState,NRestarts matrix-accounts.service")
-        print(f"after 100 s: jobs:\n{jobs}\nunit: {state}")
+        laptop.succeed("timeout 20 systemctl start matrix-accounts.timer")
+        nxt = laptop.succeed("systemctl show -p NextElapseUSecMonotonic --value matrix-accounts.timer").strip()
+        assert nxt not in ("", "infinity"), f"the timer has no next run: {nxt!r}"
+        # A run as the timer starts it (no waiting), while MAS can't be healthy: what a switch
+        # does next (reload, start units) returns at once.
+        laptop.succeed("timeout 20 systemctl start --no-block matrix-accounts.service")
+        laptop.wait_until_succeeds("systemctl show -p ActiveState --value matrix-accounts.service | grep -qx activating", timeout=timedelta(seconds=30))
+        laptop.succeed("timeout 20 systemctl daemon-reload")
+        laptop.succeed("timeout 20 systemctl restart matrix-accounts.timer")
+        laptop.succeed("systemctl show -p ActiveState --value matrix-accounts.service | grep -qx activating")  # still waiting on MAS
         laptop.succeed("nft delete table inet masdown")
-        laptop.wait_until_succeeds("systemctl is-active matrix-accounts.service", timeout=timedelta(seconds=120))
-        laptop.fail("systemctl list-jobs --no-legend | grep -q matrix-accounts")
+        laptop.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value matrix-accounts.service)\" = inactive", timeout=timedelta(seconds=90))
+        laptop.succeed("test \"$(systemctl show -p Result --value matrix-accounts.service)\" = success")
+        laptop.succeed("systemctl is-active matrix-authentication-service.service")  # pulled up by the run
+        laptop.succeed("systemctl is-active matrix-accounts.timer")
+        laptop.fail("systemctl list-jobs --no-legend | grep -q matrix-accounts.service")
 
     with subtest("missing_runtime_config_blocks_start"):
         laptop.succeed("mv /etc/matrix-test/synapse-runtime.yaml /etc/matrix-test/synapse-runtime.yaml.away")
@@ -312,14 +324,17 @@ pkgs.testers.runNixOSTest {
     with subtest("dump_and_restore"):
         laptop.succeed("db-dump.sh /var/lib/db-dumps matrix-synapse matrix-authentication-service")
         laptop.succeed("test -s /var/lib/db-dumps/matrix-synapse.dump -a -s /var/lib/db-dumps/matrix-authentication-service.dump")
-        laptop.succeed("systemctl stop matrix-accounts.service matrix-authentication-service.service matrix-synapse.service")
+        # The timer too: an accounts run would pull MAS up while its database is gone.
+        laptop.succeed("systemctl stop matrix-accounts.timer matrix-accounts.service matrix-authentication-service.service matrix-synapse.service")
         for db, owner in [("matrix-synapse", "matrix-synapse"), ("matrix-authentication-service", "matrix-authentication-service")]:
             laptop.succeed(f"runuser -u postgres -- dropdb {db}")
             laptop.succeed(f"runuser -u postgres -- createdb -O {owner} {db}")
             laptop.succeed(f"runuser -u postgres -- pg_restore --exit-on-error -d {db} < /var/lib/db-dumps/{db}.dump")  # the dump dir is root's
-        laptop.succeed("systemctl start matrix-synapse.service matrix-authentication-service.service matrix-accounts.service")
+        laptop.succeed("systemctl start matrix-synapse.service matrix-authentication-service.service")
         wait_matrix_up()
-        laptop.wait_for_unit("matrix-accounts.service")
+        laptop.succeed("systemctl start matrix-accounts.service")
+        laptop.succeed("test \"$(systemctl show -p Result --value matrix-accounts.service)\" = success")
+        laptop.succeed("systemctl start matrix-accounts.timer")
         tok_i = token("indegrowl", pw["indegrowl"])
         tok_l = token("lunastixx", pw["lunastixx"])  # the changed password, from the dump
         assert "hello from indegrowl" in messages(tok_l, room)

@@ -3,7 +3,8 @@
 # account.<domain> to MAS on 8090 through the WireGuard tunnel. Both listen on 0.0.0.0, but the
 # firewall lets in only 10.77.0.1 arriving on wg0, so a tunnel restart never breaks a listener.
 # MAS's health check (8091) is on 127.0.0.1 only. No federation, no open sign-up: the two declared
-# accounts below are the only ones, created once (matrix-accounts.service, never reset).
+# accounts below are the only ones, created once (matrix-accounts.service, never reset). That unit
+# runs from a timer, never from a switch, so a deploy never waits on MAS being healthy.
 #
 # The domain is never in this repo or the Nix store: it is `matrix_domain` in secrets.yml, and
 # sops renders it with the shared secrets into runtime files (indehome.matrix.*RuntimeConfig)
@@ -176,29 +177,20 @@ in
       matrix_mas_secret.restartUnits = [ "matrix-synapse.service" "matrix-authentication-service.service" ];
       mas_encryption_key.restartUnits = [ "matrix-authentication-service.service" ];
       mas_signing_key.restartUnits = [ "matrix-authentication-service.service" ];
-      matrix_password_indegrowl.restartUnits = [ "matrix-accounts.service" ];
-      matrix_password_lunastixx.restartUnits = [ "matrix-accounts.service" ];
+      # No restartUnits for the account passwords: they only seed new accounts, and the timer below
+      # picks up a new one. Restarting matrix-accounts from a switch would make it wait on MAS.
     };
 
     systemd.services.matrix-accounts = {
       description = "Create the declared Matrix accounts if missing (never resets one)";
       after = [ "matrix-authentication-service.service" ];
       requires = [ "matrix-authentication-service.service" ];
-      wantedBy = [ "multi-user.target" ];
-      restartTriggers = [ (builtins.toJSON cfg.accounts) ];
+      # Started only by the timer below (not by multi-user.target, not by a switch).
       path = [ config.services.postgresql.package mas.package ];
-      # A failed try (MAS not healthy yet on first boot, Synapse briefly down) is retried for about
-      # half an hour; an unchanged switch would not start the unit again. Each try is safe: it only
-      # creates missing accounts.
-      unitConfig = {
-        StartLimitIntervalSec = 3600;
-        StartLimitBurst = 30;
-      };
       serviceConfig = {
+        # No RemainAfterExit: the unit goes back to inactive after each run, so the timer's
+        # OnUnitInactiveSec keeps firing.
         Type = "oneshot";
-        RemainAfterExit = true;
-        Restart = "on-failure";
-        RestartSec = "30s";
         ExecStart = accountsStart;
         # MAS's own dynamic user (same name, so the same UID while MAS runs): peer auth to its DB.
         DynamicUser = true;
@@ -212,6 +204,18 @@ in
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
+      };
+    };
+    # A switch only starts this timer, which returns at once. It never waits for MAS: an oneshot
+    # started from a switch blocks the switch until it ends, and comin deploys and the connectivity
+    # guard need switches to finish. The timer retries a failed try (MAS not healthy yet on first
+    # boot, Synapse briefly down) and picks up a newly declared account. Repeats are harmless: each
+    # run only creates missing accounts.
+    systemd.timers.matrix-accounts = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitInactiveSec = "15min";
       };
     };
   };
