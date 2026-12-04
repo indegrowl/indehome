@@ -1,6 +1,6 @@
 # indehome media stack: roadmap
 
-Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 (Surfshark + qBittorrent) built 2026-12-04
+Date: 2026-12-04 · Status: roadmap agreed; step 1 (1a media image, 1b own Google OAuth client, 1c music image) built 2026-12-04; step 2 (Surfshark + qBittorrent) built 2026-12-04; step 3 (Prowlarr + FlareSolverr) designed
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md), started before phase 2 (external storage): media starts on the internal SSD inside a capped image (step 1) and moves to the enclosure later.
 
@@ -28,7 +28,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 |---|---|---|
 | Jellyfin | `https://jellyfin.indegrowl.com` | the internet (Jellyfin login) |
 | Seerr | `https://seer.indegrowl.com` | the internet (signs in with Jellyfin accounts) |
-| Sonarr, Radarr, Lidarr, Prowlarr, qBittorrent, slskd, FlareSolverr | `http://192.168.1.5:<port>` | home network only. **No Tailscale, no VPS. (owner)** |
+| Sonarr, Radarr, Lidarr, Prowlarr, qBittorrent, slskd | `http://192.168.1.5:<port>` | home network only. **No Tailscale, no VPS. (owner)** |
 
 - Caddy on the VPS serves the two public names with ordinary Let's Encrypt certificates and passes traffic through the WireGuard tunnel to `10.77.0.2`. The laptop accepts Jellyfin's and Seerr's ports only from `10.77.0.1`, admin ports only from `192.168.1.0/24`. **(proposal)**
 - **The domain is `indegrowl.com` for now, to be replaced by a cheaper domain later. (owner)** It is one value in the config, kept in `secrets.yml`. Nothing is served on it today. Accepted consequence: the public names reveal the VPS's IP.
@@ -86,7 +86,6 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 |---|---|
 | **8. Seerr** | `seer.indegrowl.com`, Jellyfin sign-in, only the owner auto-approved |
 | **9. Music** | Lidarr + slskd + Soularr (packaged here), lossy only, library in `/srv/music/library`, Symfonium through Jellyfin, and the Drive upload (below) |
-| **Maybe** | Pokémon Horizons sync, ported from the old stack (owner to decide) |
 
 ## Step 1a: media storage (built 2026-12-04)
 
@@ -193,6 +192,89 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 
 ### Left to the builder
 The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any adjustments to the module's hardening (`RestrictNamespaces`, `PrivateNetwork`); the VM test's topology.
+
+## Step 3: Prowlarr + FlareSolverr (design, 2026-12-04)
+
+**Intent:** searching for releases goes through Surfshark only, like downloading does. Prowlarr's whole setup (login, FlareSolverr, indexers) lives in the repo, so a new laptop gets it from a deploy. This step also starts the **setup step** the roadmap planned for step 4: it covers Prowlarr now, and Radarr and Sonarr join it later.
+
+### Decided (owner)
+- **The same indexers as the old stack, with the same settings. (owner: "copy everything from the current setup")** The values come from the old `../arr/config/prowlarr/prowlarr.db` (read 2026-12-04). They are written into the repo as declarations; no file or database is copied.
+
+  | Indexer | Prowlarr implementation / definition | Settings (all others at their defaults) | FlareSolverr tag |
+  |---|---|---|---|
+  | 1337x | Cardigann `1337x` | uploader empty, sort 2, type 1, primary download link 1, fallback 0, disablesort false | yes |
+  | The Pirate Bay | Cardigann `thepiratebay` | apiurl `apibay.org`, top100 6, uploader empty | no |
+  | YTS | Cardigann `yts` | apiurl `movies-api.accel.li` | no |
+  | Nyaa | Cardigann `nyaasi` | prefer_magnet_links true, sonarr/radarr compatibility false, strip_s01 false, filter-id 0, cat-id 0, sort 0, type 1 | no |
+  | EZTV | Cardigann `eztv` | defaults | yes |
+  | RuTracker | RuTracker (native) | baseUrl `https://rutracker.org/`, Russian letters / magnet links / tag moves all off, login from `secrets.yml` | yes |
+
+  All of them are enabled, priority 25, app sync profile "Standard" (Prowlarr's built-in one), no download-link redirect, magnet not preferred.
+- **FlareSolverr** is added to Prowlarr as an indexer proxy tagged `flaresolverr`, request timeout 60 s. Only indexers with that tag use it.
+- **Pokémon Horizons is dropped for good (owner).** Its "Maybe" row leaves the roadmap. **Nyaa stays anyway (owner).**
+- **Prowlarr login: `admin` with the owner's own password, different from qBittorrent's (owner, given in chat on 2026-12-04).** Claude puts it into `secrets.yml` with `secrets.sh set prowlarr_password` at build time. It is never written into the repo, the plan, the Nix store or memory.
+- **The RuTracker login** moves from `../arr/.env` (`RUTRACKER_USERNAME`, `RUTRACKER_PASSWORD`) into `secrets.yml` as `rutracker_username` and `rutracker_password` through `secrets.sh set`, without being printed (as the Surfshark key was).
+- **How it's declared (owner: "your pick"):** our own setup script that drives Prowlarr's API. See Approaches below.
+
+### Approaches considered (step 3)
+1. **Own setup script in this repo (chosen; Claude's pick, owner agreed).** After every start of Prowlarr it makes Prowlarr match the repo through the API and changes only what it manages. A VM test runs it against a real Prowlarr. Step 4 extends it to Radarr. Cost: about 200–300 lines that we maintain.
+2. **Buildarr** (an existing tool that configures *arr apps from a file): less of our own code, but it has barely been updated since 2024 and its Prowlarr support was experimental. Rejected.
+3. **Writing Prowlarr's SQLite database before it starts:** no API code, but the layout changes between versions and a wrong write can corrupt it. Rejected.
+
+### How (Claude's calls)
+- **Both services join the `surf` namespace** (`vpnConfinement = { enable = true; vpnNamespace = "surf"; }`) and start only once surf is up, using the same pattern as qBittorrent (surf's `ExecStartPost` starts them with `--no-block`). If Surfshark is down, neither reaches the internet.
+- **Prowlarr's web page:** port 9696, mapped from the host (`portMappings`), at `http://192.168.1.5:9696`, home network only. That is already covered by `allowedIngress`, which holds the home LAN plus the bridge address `192.168.15.5` for Radarr/Sonarr on the host later. It is not reachable through the VPS tunnel.
+- **FlareSolverr is not mapped to the host.** Prowlarr reaches it at `http://127.0.0.1:8191/` inside the namespace. It has no web page, and leaving it unexposed means no other device on the LAN can use it. This deviates from the roadmap's access table, which listed it as a LAN page.
+- **Prowlarr's own config** goes through the NixOS module's `settings` (environment variables): port 9696, `auth.method = Forms`, `auth.required = Enabled`, log level `info` (the old stack had `debug`, which only fills the disk), updates off (Nix owns the version), analytics off. The API key goes in through an environment file rendered by sops-nix, so it is never in the store.
+- **New secrets** (names added to `secrets.example.yml` and `modules/secrets.nix`):
+  - `prowlarr_password` (the owner's);
+  - `prowlarr_api_key`, generated at build time (32 lowercase hex characters, the format Prowlarr uses); later steps hand it to Radarr and Sonarr;
+  - `rutracker_username`, `rutracker_password`.
+- **The setup script (`prowlarr-setup.service`):**
+  - A oneshot Python script, standard library only, kept under `pkgs/` or `scripts/` and shaped so step 4 can add Radarr.
+  - It runs after every Prowlarr start (`PartOf`/`After` prowlarr, so a Prowlarr restart runs it again), inside the namespace, against `127.0.0.1:9696`.
+  - It runs as root because it reads the secrets, but with systemd sandboxing and no write access anywhere except its own state directory if it needs one.
+  - It waits until Prowlarr's API answers (bounded, about 2 minutes), then:
+    1. sets the login (`admin` and the password) through the host config API, every run, since the password can't be read back to compare;
+    2. makes sure the `flaresolverr` tag exists;
+    3. makes sure the FlareSolverr proxy exists with the declared host, timeout and tag, and corrects it if it differs;
+    4. for each declared indexer, matched by **name**: creates it if missing, otherwise updates it when any declared field differs. Saves pass `forceSave=true`, so a site that is down at deploy time doesn't block the rest.
+  - Anything it doesn't declare is left untouched: indexers added by hand stay, and nothing is ever deleted.
+  - It logs one line per change, and logs nothing that holds a secret.
+  - If any step fails, the unit fails and shows up in `systemctl --failed`. Prowlarr keeps running.
+- **Memory caps (roadmap rule):** Prowlarr `MemoryMax=768M`. FlareSolverr `MemoryMax=1G`, because it runs a headless Chromium.
+- **Backup:** Prowlarr's state lives in `/var/lib/private/prowlarr` (`DynamicUser`), which the nightly `/var/lib` backup already covers. FlareSolverr keeps no state.
+- **The roadmap's access table** loses FlareSolverr (see above), and the "Maybe" row is removed.
+
+### Tests
+- **VM test `tests/prowlarr.nix`** (a flake check, building on the `qbittorrent-vpn` test's fake Surfshark peer):
+  - Prowlarr and FlareSolverr run inside the namespace, and the setup script finishes successfully.
+  - The API shows all six indexers with the declared fields, the FlareSolverr proxy and tag, and the tag on exactly 1337x, EZTV and RuTracker.
+  - Running the script a second time changes nothing (idempotent).
+  - The `admin` login works and a wrong password is refused.
+  - The web page answers on 9696 from the LAN subnet and not from elsewhere. FlareSolverr is not reachable from the host or the LAN.
+  - An indexer added by hand survives a re-run.
+  - With the tunnel peer stopped, Prowlarr reaches nothing outside.
+  - The VM has no internet, so the five Cardigann definitions are seeded from a pinned copy of the Prowlarr/Indexers repo, and the test checks configuration, not real searches.
+- **Option checks** (`tests/prowlarr-options.sh`, in the style of the others): both services are confined to `surf`, the memory caps, port 9696 mapped and FlareSolverr not mapped, and no store path containing the password, the API key or the RuTracker login.
+
+### Done when (on the laptop)
+1. `http://192.168.1.5:9696` opens from the desktop and accepts `admin` with the owner's password. Through the VPS tunnel it is unreachable.
+2. Prowlarr lists the six indexers and the FlareSolverr proxy exactly as declared. The setup service's log shows no changes on a second run.
+3. A search through Prowlarr's API (for example, "Sintel", a freely licensed Blender film) returns results through the VPN. Every indexer's own **Test** is run, and its result is written down.
+4. Prowlarr's public IP, checked from inside the namespace, is Surfshark's.
+
+**Known risk:** Cloudflare is often stricter with VPN addresses, so 1337x or EZTV may fail through FlareSolverr from Surfshark Singapore. RuTracker may also ask for a captcha at login or block the address. **If any of them fail, the step still counts as done when the other indexers search fine; the failure is written down here, and fixing it becomes its own task. (owner, 2026-12-04)** Nothing is ever routed around the VPN to make an indexer work. Changing the Surfshark server would be a separate decision.
+
+### Notes from the design review
+- **Password hand-off (Claude's call):** the first build task puts the owner's Prowlarr password into `secrets.yml`. If the building session can't see the 2026-12-04 chat, it asks the owner again. It never generates one.
+- **For step 4:** the old Prowlarr also had Sonarr and Radarr as "Applications" (full sync). Steps 4 and 5 declare them through the same setup script.
+
+### Left to the builder
+- The exact Prowlarr API payload field names for this nixpkgs version (read from a fresh instance's `/api/v1/indexer/schema`).
+- How the script compares declared fields with Prowlarr's returned ones.
+- Where the pinned Cardigann definitions for the VM test come from (a fixed commit of Prowlarr/Indexers through `fetchFromGitHub`, or another pin).
+- Whether Prowlarr's or FlareSolverr's NixOS hardening needs adjusting inside the namespace.
 
 ## Step 9 addition: music upload to Drive (approved design, built in step 9)
 
