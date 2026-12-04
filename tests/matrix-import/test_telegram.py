@@ -72,6 +72,14 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(m.reactions, (Reaction("owner", "👍", 1020 * 1000),))
         self.assertIsNone(self.msgs[1].forwarded_from)
 
+    def test_reaction_iso_date_uses_message_offset(self):
+        # message 2: local date is +05:30 from its unixtime; reaction local 05:47:00
+        self.assertEqual(self.msgs[2].reactions[0].ts, 1020 * 1000)
+
+    def test_empty_messages_skipped(self):
+        self.assertNotIn(26, self.msgs)
+        self.assertEqual(telegram_stats(self.dir)["empty"], 1)
+
     def test_calls_and_skips(self):
         c = self.msgs[17]
         self.assertEqual((c.kind, c.sender, c.call),

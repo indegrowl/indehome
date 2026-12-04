@@ -1,5 +1,7 @@
 """Reader for the Telegram Desktop JSON export (result.json)."""
+import calendar
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
@@ -23,6 +25,26 @@ def _load(export: Path) -> list[dict]:
 
 def _ms(v) -> int:
     return int(v) * 1000
+
+
+EMPTY = object()  # skip marker for messages with no content at all
+
+
+def _naive_s(v) -> int:
+    """Seconds for an ISO local-time string (read as if UTC) or a plain number."""
+    if isinstance(v, str) and not v.lstrip("-").isdigit():
+        return calendar.timegm(datetime.fromisoformat(v).timetuple())
+    return int(v)
+
+
+def _react_ms(r: dict, raw: dict) -> int:
+    if "date_unixtime" in r:
+        return _ms(r["date_unixtime"])
+    d = r["date"]
+    if isinstance(d, str) and not d.lstrip("-").isdigit():
+        offset = _naive_s(raw["date"]) - int(raw["date_unixtime"]) if "date" in raw else 0
+        return (_naive_s(d) - offset) * 1000
+    return _ms(d)
 
 
 def _entities(raw: dict) -> list[dict]:
@@ -119,10 +141,11 @@ def _convert(raw: dict, export: Path, people: dict | None):
         elif fallback is not None:
             text, html = fallback, None
     reactions = tuple(
-        Reaction(who(r["from_id"]), rx.get("emoji", ""),
-                 _ms(r.get("date_unixtime", r["date"])))
+        Reaction(who(r["from_id"]), rx.get("emoji", ""), _react_ms(r, raw))
         for rx in raw.get("reactions") or [] if rx.get("type", "emoji") == "emoji"
         for r in rx.get("recent") or [])
+    if kind == "text" and not text and not reactions:
+        return None, EMPTY
     edited = raw.get("edited_unixtime")
     reply = raw.get("reply_to_message_id")
     return Message(**base, sender=sender, kind=kind, text=text, html=html, media=media,
@@ -144,13 +167,15 @@ def read_telegram(export: Path, people: dict[str, str]) -> Iterator[Message]:
 def telegram_stats(export: Path) -> dict:
     kinds: dict[str, int] = {}
     skipped: dict[str, int] = {}
-    view_once = media_bytes = no_sender = 0
+    view_once = media_bytes = no_sender = empty = 0
     for raw in _load(export):
         for rx in raw.get("reactions") or []:
             if not rx.get("recent"):
                 no_sender += 1
         m, skip = _convert(raw, export, None)
-        if skip:
+        if skip is EMPTY:
+            empty += 1
+        elif skip:
             skipped[skip] = skipped.get(skip, 0) + 1
         if m is None:
             continue
@@ -160,4 +185,4 @@ def telegram_stats(export: Path) -> dict:
             view_once += m.media.missing == "view_once"
             media_bytes += m.media.size or 0
     return {"kinds": kinds, "view_once": view_once, "skipped_actions": skipped,
-            "media_bytes": media_bytes, "reactions_without_sender": no_sender}
+            "media_bytes": media_bytes, "reactions_without_sender": no_sender, "empty": empty}

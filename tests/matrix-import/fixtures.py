@@ -30,8 +30,8 @@ def make_telegram_export(d: Path) -> dict:
     }.items():
         (d / rel).write_bytes(data)
 
-    def m(i, date, sender="user111", **kw):
-        return {"id": i, "type": "message", "date_unixtime": str(date),
+    def m(i, unix, sender="user111", **kw):
+        return {"id": i, "type": "message", "date_unixtime": str(unix),
                 "from_id": sender, **kw}
 
     msgs = [
@@ -39,10 +39,11 @@ def make_telegram_export(d: Path) -> dict:
           text_entities=[_ent("SECRET-plain")]),
         m(2, 1010, "user222", text=["SECRET-a ", {"type": "bold", "text": "SECRET-b"}],
           text_entities=[_ent("SECRET-a "), _ent("SECRET-b", "bold")],
+          date="1970-01-01T05:46:50",  # local time, +05:30 from date_unixtime
           reply_to_message_id=1, edited_unixtime="1500",
           forwarded_from="SECRET-Fwd",
           reactions=[{"type": "emoji", "count": 2, "emoji": "👍",
-                      "recent": [{"from_id": "user111", "date": 1020}]},
+                      "recent": [{"from_id": "user111", "date": "1970-01-01T05:47:00"}]},
                      {"type": "emoji", "count": 1, "emoji": "🔥"}]),
         m(3, 1020, photo="photos/SECRET-p.jpg", width=10, height=20,
           text="SECRET-cap", text_entities=[_ent("SECRET-cap")]),
@@ -96,6 +97,7 @@ def make_telegram_export(d: Path) -> dict:
                           "answers": [{"text": "SECRET-A1", "voters": 1, "chosen": False},
                                       {"text": "SECRET-A2", "voters": 0, "chosen": False}]},
           text_entities=[]),
+        m(26, 1240, text="", text_entities=[]),
         # out of order: lower date, higher id
         m(25, 990, text="SECRET-early", text_entities=[_ent("SECRET-early")]),
     ]
