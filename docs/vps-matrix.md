@@ -3,7 +3,9 @@
 The VPS runs Arch Linux, plus Tailscale and your own projects. `scripts/vps-matrix-setup.sh` puts Caddy in front of
 Synapse and MAS (which live on the laptop, reached over the WireGuard tunnel), adds a firewall table of its own, and adds
 fail2ban for SSH. It touches nothing else, and it stops before changing anything if something other than Caddy
-already listens on port 80 or 443.
+already listens on port 80 or 443. Your own `/etc/caddy/Caddyfile` is never replaced: our three sites go in a file of
+their own, `/etc/caddy/conf.d/indehome-matrix.caddy`, which the main Caddyfile imports (Arch's stock one ends with
+`import /etc/caddy/conf.d/*`).
 `<domain>` is the Matrix domain. It is kept in `secrets.yml` as `matrix_domain` and never written in this repo.
 
 | Name | Serves |
@@ -41,11 +43,15 @@ ssh root@srv1996183 "bash -s -- apply '$D'" < scripts/vps-matrix-setup.sh
 It is safe to run again. It does this, in order:
 
 1. Looks at what runs and stops, before changing anything, if: 80 or 443 belongs to anything but Caddy; nothing listens
-   on TCP 22 (the firewall would lock SSH out); any other service listens on a public port the firewall would block
-   (it prints the port and process); Docker is running; or `ss` fails. See "When the survey stops" below.
+   on TCP 22 (the firewall would lock SSH out); any other service (Caddy included) listens on a public port the
+   firewall would block (it prints the port and process); Docker is running; `ss` fails; or `/etc/caddy/Caddyfile`
+   exists and does not import `/etc/caddy/conf.d/*` (it prints the line to add). See "When the survey stops" below.
 2. `pacman -S --needed caddy fail2ban nftables python-systemd` (`nftables` is only the `nft` tool; its service stays off,
    and `python-systemd` is what fail2ban's systemd backend needs).
-3. Writes `/etc/caddy/Caddyfile` (an existing one is kept as `Caddyfile.bak`), validates it, then enables and starts or reloads Caddy.
+3. Checks again that `/etc/caddy/Caddyfile` imports `/etc/caddy/conf.d/*` (a fresh install brings the stock file) and
+   stops if not. Writes `/etc/caddy/conf.d/indehome-matrix.caddy`, validates the whole config with
+   `caddy validate --config /etc/caddy/Caddyfile` (on failure our file goes back to what it was, and the script stops),
+   then enables and starts or reloads Caddy. The main Caddyfile is only read, never written.
 4. Writes `/etc/nftables.d/indehome.nft`: its own `table inet indehome`, input policy drop, accepting loopback,
    established traffic, ICMP, DHCPv6 replies, everything from `tailscale0` and `wg0`, TCP 22/80/443, UDP 51820,
    41641 (Tailscale) and 443 (HTTP/3).
@@ -56,7 +62,9 @@ It is safe to run again. It does this, in order:
 
 ### When the survey stops
 
-It prints what it found. Decide with Claude whether each thing should stay reachable, then rerun with:
+It prints what it found. If it is the Caddyfile, add the line it prints (`import /etc/caddy/conf.d/*`) at the end of
+`/etc/caddy/Caddyfile` yourself and rerun. For listeners, decide with Claude whether each thing should stay reachable,
+then rerun with:
 
 ```sh
 ssh root@srv1996183 "EXTRA_TCP='8443' EXTRA_UDP='' ALLOW_DOCKER=1 bash -s -- apply '$D'" < scripts/vps-matrix-setup.sh
@@ -92,7 +100,7 @@ rm /etc/systemd/system/indehome-nft.service /etc/nftables.d/indehome.nft && syst
 systemctl disable --now fail2ban
 rm /etc/fail2ban/jail.d/indehome.local
 
-# Caddy
-systemctl disable --now caddy
-mv /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile    # the true original (kept once, never overwritten); no .bak means there was none, so delete the file
+# Caddy: removes only our sites; your own Caddyfile was never changed.
+rm /etc/caddy/conf.d/indehome-matrix.caddy && systemctl reload caddy
+# (If Caddy was installed only for this, `systemctl disable --now caddy` instead of the reload.)
 ```

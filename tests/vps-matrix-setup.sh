@@ -77,6 +77,64 @@ out=$(SS="$W/ss-nossh" bash "$SCRIPT" survey home.test 2>&1); rc=$?
 check refuses_without_ssh_on_22 '[ $rc -ne 0 ] && grep -q "TCP 22" <<<"$out"'
 check survey_fails_closed_when_ss_fails '! SS_FAIL=1 bash "$SCRIPT" survey home.test >/dev/null 2>&1'
 
+# Caddy listening anywhere but 80/443 on a public address: stop, unless allowed.
+CADDY_ALT='tcp LISTEN 0 4096 0.0.0.0:8443 0.0.0.0:* users:(("caddy",pid=9,fd=7))'
+CADDY_ADMIN='tcp LISTEN 0 4096 127.0.0.1:2019 0.0.0.0:* users:(("caddy",pid=9,fd=5))'
+check caddy_admin_on_loopback_ignored 'SS_EXTRA=$CADDY_ADMIN bash "$SCRIPT" survey home.test >/dev/null 2>&1'
+out=$(SS_EXTRA=$CADDY_ALT bash "$SCRIPT" survey home.test 2>&1); rc=$?
+check refuses_caddy_on_other_port '[ $rc -ne 0 ] && grep -q 8443 <<<"$out"'
+check extra_tcp_allows_caddy_port 'SS_EXTRA=$CADDY_ALT EXTRA_TCP=8443 bash "$SCRIPT" survey home.test >/dev/null 2>&1'
+
+# The owner's main Caddyfile is never replaced; it must import conf.d.
+OWNER_CF='other.example {
+	respond "mine"
+}'
+mkdir -p "$W/noimp/etc/caddy"; printf '%s\n' "$OWNER_CF" > "$W/noimp/etc/caddy/Caddyfile"
+out=$(ROOT="$W/noimp" bash "$SCRIPT" survey home.test 2>&1); rc=$?
+check survey_refuses_caddyfile_without_import '[ $rc -ne 0 ] && grep -qF "import /etc/caddy/conf.d/*" <<<"$out"'
+out=$(ROOT="$W/noimp" bash "$SCRIPT" apply home.test 2>&1); rc=$?
+check apply_refuses_caddyfile_without_import '[ $rc -ne 0 ] &&
+  [ "$(cat "$W/noimp/etc/caddy/Caddyfile")" = "$OWNER_CF" ] &&
+  [ "$(find "$W/noimp" -mindepth 1 | sort | tr "\n" " ")" = "$W/noimp/etc $W/noimp/etc/caddy $W/noimp/etc/caddy/Caddyfile " ]'
+# The same check after a fresh install: a stock file without the import stops before writing.
+out=$(ROOT="$W/noimp" CADDY=true bash -c 'source "$1"; install_caddy_snippet home.test' _ "$SCRIPT" 2>&1); rc=$?
+check snippet_refused_without_import '[ $rc -ne 0 ] && [ ! -e "$W/noimp/etc/caddy/conf.d" ]'
+mkdir -p "$W/nofile"
+out=$(ROOT="$W/nofile" CADDY=true bash -c 'source "$1"; install_caddy_snippet home.test' _ "$SCRIPT" 2>&1); rc=$?
+check snippet_refused_without_main_file '[ $rc -ne 0 ] && [ -z "$(find "$W/nofile" -mindepth 1)" ]'
+
+# With the import: the snippet goes to conf.d and the main file stays as it was.
+MAIN_CF="$OWNER_CF
+import /etc/caddy/conf.d/*"
+mkdir -p "$W/imp/etc/caddy"; printf '%s\n' "$MAIN_CF" > "$W/imp/etc/caddy/Caddyfile"
+check survey_passes_with_import 'ROOT="$W/imp" bash "$SCRIPT" survey home.test >/dev/null 2>&1'
+SNIP="$W/imp/etc/caddy/conf.d/indehome-matrix.caddy"
+cat > "$W/caddy" <<'FAKE'
+#!/usr/bin/env bash
+echo "$*" >> "$CADDY_LOG"
+[ -z "${CADDY_FAIL:-}" ]
+FAKE
+chmod +x "$W/caddy"; export CADDY_LOG="$W/caddy.log"
+ROOT="$W/imp" CADDY="$W/caddy" bash -c 'source "$1"; install_caddy_snippet home.test' _ "$SCRIPT" >/dev/null 2>&1; rc=$?
+check snippet_written_main_untouched '[ $rc -eq 0 ] && [ "$(cat "$SNIP")" = "$CF" ] &&
+  [ "$(cat "$W/imp/etc/caddy/Caddyfile")" = "$MAIN_CF" ] &&
+  grep -qF "validate --config $W/imp/etc/caddy/Caddyfile" "$CADDY_LOG"'
+ROOT="$W/imp" CADDY="$W/caddy" bash -c 'source "$1"; install_caddy_snippet home.test' _ "$SCRIPT" >/dev/null 2>&1; rc=$?
+check snippet_rerun_unchanged '[ $rc -eq 1 ] && [ "$(cat "$SNIP")" = "$CF" ]'
+# A failed validation puts our snippet back as it was (old content, or no file).
+printf 'old snippet\n' > "$SNIP"
+out=$(ROOT="$W/imp" CADDY="$W/caddy" CADDY_FAIL=1 bash -c 'source "$1"; install_caddy_snippet home.test' _ "$SCRIPT" 2>&1); rc=$?
+check failed_validate_restores_snippet '[ $rc -ne 0 ] && [ "$(cat "$SNIP")" = "old snippet" ] &&
+  [ "$(cat "$W/imp/etc/caddy/Caddyfile")" = "$MAIN_CF" ]'
+rm "$SNIP"
+out=$(ROOT="$W/imp" CADDY="$W/caddy" CADDY_FAIL=1 bash -c 'source "$1"; install_caddy_snippet home.test' _ "$SCRIPT" 2>&1); rc=$?
+check failed_validate_removes_new_snippet '[ $rc -ne 0 ] && [ ! -e "$SNIP" ]'
+check import_forms_recognised '( source "$SCRIPT"
+  for l in "import /etc/caddy/conf.d/*" "  import conf.d/*" "import /etc/caddy/conf.d/*.caddy" "import \"/etc/caddy/conf.d/*\""; do
+    printf "%s\n" "$l" > "$W/f"; caddy_imports_confd "$W/f" || exit 1; done
+  for l in "# import /etc/caddy/conf.d/*" "import /etc/caddy/other/*"; do
+    printf "%s\n" "$l" > "$W/f"; ! caddy_imports_confd "$W/f" || exit 1; done )'
+
 R=$(bash "$SCRIPT" nftrules home.test)
 check nft_rules_shape '
   grep -q "tcp dport { 22, 80, 443 }" <<<"$R" &&
