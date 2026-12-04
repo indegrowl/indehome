@@ -50,7 +50,7 @@ The goal, in the owner's words: **host Matrix, create two accounts, create a cha
 - **Minecraft is dropped from the indehome plan. (owner, 2026-12-04)**
 - **The chat comes from a Telegram Desktop export, through an importer written here. (owner)** No ready-made Telegram-export-to-Matrix importer exists (searched 2026-12-04). References to clone and read, not copy: **rc2matrix** (Rocket.Chat → Synapse through an appservice with original timestamps: the Matrix side), **telegram2mm** (Telegram export → Mattermost: reading the export), Telegram's export schema (core.telegram.org/import-export), and **mautrix-telegram** for how Telegram content maps to Matrix (AGPL: ideas only, no copied code in this repo). **(Claude's call on the references)**
 - **Few years of chat: careful over fast; taking time is fine. (owner)**
-- **The older WhatsApp chat comes in too, before the Telegram one. (owner, 2026-12-04)** The owner and Bhavana chatted on WhatsApp before Telegram; Bhavana has lost that chat, and the owner wants to surprise her with it. The room's history reads WhatsApp era → Telegram era → Matrix. The owner's Android still holds it (to confirm). Keep it a surprise: nothing in phases 1–2 tells her.
+- **The older WhatsApp chat comes in too, before the Telegram one. (owner, 2026-12-04)** The owner and Bhavana chatted on WhatsApp before Telegram; Bhavana has lost that chat, and the owner wants to surprise her with it. The room's history reads WhatsApp era → Telegram era → Matrix. The owner's Android still holds it (confirmed by the owner, 2026-12-04). Keep it a surprise: nothing in phases 1–2 tells her.
 
 ## Approaches
 
