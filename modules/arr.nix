@@ -19,7 +19,8 @@
 # daily at 05:00. A failed sync leaves the apps on the last synced rules (the setups still run);
 # it never deletes formats or profiles. Recyclarr 8.8.1 can't set Radarr's profile language: it
 # creates both profiles with Original (which would refuse dubs even in "Any language"), so
-# radarr-setup sets them to Any; the "Language: Not Original" format does the filtering.
+# radarr-setup sets them to Any (and radarr-profiles.service again after each successful sync, in
+# case the profiles appeared later); the "Language: Not Original" format does the filtering.
 #
 # Files: both apps are in group `media` with UMask 0002, and start only once /srv/media is mounted
 # and its folders exist (never on the bare root disk). Imports hardlink from downloads/.
@@ -159,8 +160,9 @@ let
       systemd.services."${name}-setup" = {
         description = "Apply the declared ${name} setup (login, download client, root folder, files, naming)";
         # After Recyclarr, so the first run already finds its profiles. Wants, not Requires: a
-        # failed sync doesn't stop the setup. Recyclarr (oneshot, nothing pulls the setups back in)
-        # runs again with each start of this unit, retries included.
+        # failed sync doesn't stop the setup, and a hung one is cut off by its TimeoutStartSec.
+        # Recyclarr (oneshot, nothing pulls the setups back in) runs again with each start of
+        # this unit, retries included.
         after = [ "${name}.service" "media-layout.service" "recyclarr.service" ];
         wants = [ "media-layout.service" "recyclarr.service" ];
         partOf = [ "${name}.service" ];
@@ -168,8 +170,9 @@ let
         environment.ARR_SETUP_STATE = "/var/lib/arr-setup-${name}/state.json";
         # A deploy that changes the declaration (or arr-setup.py) re-runs it (RemainAfterExit).
         restartTriggers = [ declaration ];
-        # App slow to answer (first-start migrations), or a call failing: tried again every 30 s,
-        # for about 10 min; then the unit stays failed and shows in `systemctl --failed`.
+        # App slow to answer (first-start migrations), or a call failing: tried again 30 s after
+        # each failure (each start runs Recyclarr first), at most 20 starts an hour; then the unit
+        # stays failed and shows in `systemctl --failed`.
         # RequiresMountsFor: the app checks root folders on the mounted image.
         unitConfig = { StartLimitIntervalSec = "1h"; StartLimitBurst = 20; RequiresMountsFor = [ "/srv/media" ]; };
         serviceConfig = {
@@ -208,14 +211,25 @@ let
 
   waitForApps = pkgs.writeShellScript "recyclarr-wait-for-apps" ''
     for port in ${toString (lib.mapAttrsToList (_: a: a.port) apps)}; do
-      for i in $(${pkgs.coreutils}/bin/seq 300); do
-        ${pkgs.curl}/bin/curl -sf -o /dev/null http://127.0.0.1:$port/ping && continue 2
+      SECONDS=0
+      # --max-time: an app that accepts the connection but never answers must not hang this.
+      until ${pkgs.curl}/bin/curl -sf --max-time 5 -o /dev/null http://127.0.0.1:$port/ping; do
+        if [ "$SECONDS" -ge 300 ]; then
+          echo "recyclarr: nothing answers on 127.0.0.1:$port" >&2
+          exit 1
+        fi
         ${pkgs.coreutils}/bin/sleep 1
       done
-      echo "recyclarr: nothing answers on 127.0.0.1:$port" >&2
-      exit 1
     done
   '';
+
+  # Radarr's profile languages only (no login, download client or folders, so it can't race
+  # radarr-setup's writes, and no secret state).
+  profilesDeclaration = pkgs.writeText "arr-setup-radarr-profiles.json" (builtins.toJSON {
+    radarr = {
+      inherit (config.indehome.arrSetup.declaration.radarr) url apiBase apiKeyFile qualityProfileLanguages;
+    };
+  });
 
   # TRaSH Guides IDs (docs/json in github.com/TRaSH-Guides/Guides, checked 2026-12-04).
   trash = {
@@ -312,12 +326,48 @@ in
       # from their environment files, so Recyclarr needs nothing from the setups. A failed sync
       # (GitHub down, a guide change) shows in `systemctl --failed` and nothing else stops.
       systemd.services.recyclarr = {
-        after = [ "radarr.service" "sonarr.service" ];
+        after = [ "radarr.service" "sonarr.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        # A sync that created the profiles after radarr-setup ran (its first sync failed, the
+        # 05:00 one worked) still gets Radarr's profile languages fixed.
+        unitConfig.OnSuccess = [ "radarr-profiles.service" ];
         serviceConfig = {
           MemoryMax = "512M";
           # The apps count as started at once (Type simple) and may still be migrating: wait for
           # them to answer, up to 5 min each, rather than fail on a refused connection.
           ExecStartPre = [ "${waitForApps}" ];
+          # Oneshot has no start timeout by default; the setups wait for this unit, so a hung
+          # app or a stalled GitHub fetch must end (2 x 5 min wait + the sync).
+          TimeoutStartSec = "15min";
+        };
+      };
+
+      # Started only by Recyclarr's OnSuccess. It wants nothing (never Recyclarr: no loop) and is
+      # not RemainAfterExit, so every successful sync runs it again.
+      systemd.services.radarr-profiles = {
+        description = "Set Radarr's quality profile languages after a Recyclarr sync";
+        after = [ "radarr.service" ];
+        restartIfChanged = false;
+        environment.ARR_SETUP_STATE = "/run/arr-setup-radarr-profiles/state.json"; # never written
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${pkgs.python3}/bin/python3 ${../pkgs/arr-setup.py} ${profilesDeclaration}";
+          RuntimeDirectory = "arr-setup-radarr-profiles";
+          RuntimeDirectoryMode = "0700";
+          # Root only to read the API key in /run/secrets, with no capabilities.
+          CapabilityBoundingSet = "";
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          NoNewPrivileges = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectKernelLogs = true;
+          RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+          SystemCallFilter = "@system-service";
+          LockPersonality = true;
+          MemoryDenyWriteExecute = true;
         };
       };
     }

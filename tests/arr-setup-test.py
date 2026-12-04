@@ -748,6 +748,22 @@ class ServarrTest(unittest.TestCase):
         self.assertNotIn("Any language", r.stderr)
         self.assertFalse([w for w in self.writes(self.fake) if "qualityprofile" in w[1]])
 
+    def test_profiles_only_declaration(self):
+        # radarr-profiles.service (after each successful Recyclarr sync): only the profile
+        # languages; login, download clients, root folders and settings are not touched or read.
+        self.decl = {"radarr": {"url": self.fake.url, "apiBase": self.fake.base, "apiKeyFile": self.p("apikey"),
+                                "qualityProfileLanguages": {"Any language": "Any"}}}
+        self.profile("Any language", "Original")
+        r = self.run_ok()
+        self.assertIn("changed: radarr profile Any language language", r.stdout)
+        paths = sorted({p.split("?")[0] for m, p, _ in self.fake.requests})
+        self.assertEqual(paths, ["/api/v3/language", "/api/v3/qualityprofile",
+                                 "/api/v3/qualityprofile/%d" % self.fake.profiles[0]["id"],
+                                 "/api/v3/system/status"])
+        self.assertEqual(self.fake.clients, [])
+        self.assertEqual(self.fake.roots, [])
+        self.assertFalse(os.path.exists(self.p("state.json")))
+
     def test_profile_unknown_language_fails(self):
         self.decl["radarr"]["qualityProfileLanguages"] = {"Any language": "Klingon"}
         self.profile("Any language", "Original")

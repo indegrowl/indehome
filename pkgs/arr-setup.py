@@ -293,9 +293,11 @@ def setup_servarr(app, decl, state, report, failed):
     api.wait(int(os.environ.get("ARR_SETUP_WAIT", "120")), app.capitalize())
     write_login(api, decl.get("login"))
 
-    current = {c["name"]: c for c in api.call("GET", "/downloadclient")}
+    # Each part only when declared: a declaration may hold only some (radarr-profiles.service).
+    declared = decl.get("downloadClients", [])
+    current = {c["name"]: c for c in api.call("GET", "/downloadclient")} if declared else {}
     schemas = []
-    for d in decl.get("downloadClients", []):
+    for d in declared:
         what = "downloadclient " + d["name"]
         top = {"enable": d["enable"], "priority": d["priority"],
                "removeCompletedDownloads": d["removeCompletedDownloads"],
@@ -307,8 +309,9 @@ def setup_servarr(app, decl, state, report, failed):
             failed(what, e)
 
     try:
-        have = {r["path"] for r in api.call("GET", "/rootfolder")}
-        for folder in decl.get("rootFolders", []):
+        folders = decl.get("rootFolders", [])
+        have = {r["path"] for r in api.call("GET", "/rootfolder")} if folders else set()
+        for folder in folders:
             if folder not in have:
                 api.call("POST", "/rootfolder", {"path": folder})
                 report("rootfolder %s (created)" % folder)
@@ -333,8 +336,9 @@ def setup_servarr(app, decl, state, report, failed):
         except ERRORS as e:
             failed(what, e)
 
-    # Radarr's profile language. Recyclarr creates the profiles (after this unit on the first
-    # boot, before it later) and never changes their language; a profile not there yet is only said.
+    # Radarr's profile language. Recyclarr creates the profiles (with language Original) and never
+    # changes it after. Applied by radarr-setup (which runs after Recyclarr) and by radarr-profiles
+    # after each successful sync; a profile not there yet (the sync failed) is only said.
     wanted = decl.get("qualityProfileLanguages", {})
     if wanted:
         try:

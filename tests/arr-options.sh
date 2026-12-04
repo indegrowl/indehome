@@ -97,10 +97,31 @@ for a in radarr sonarr; do
   hasnt systemd.services.$a-setup.bindsTo recyclarr
 done
 chk systemd.services.recyclarr.wantedBy '[]'
-chk systemd.services.recyclarr.wants '[]'
+hasnt systemd.services.recyclarr.wants setup
 chk systemd.services.recyclarr.requires '[]'
 hasnt systemd.services.recyclarr.after setup
 has systemd.services.recyclarr.serviceConfig.ExecStartPre recyclarr-wait-for-apps
+# A hung app or a stalled fetch must not hold the setups (ordered after it) forever.
+chk systemd.services.recyclarr.serviceConfig.TimeoutStartSec '"15min"'
+w=$(nix eval --raw "$c.systemd.services.recyclarr.serviceConfig.ExecStartPre" --apply 'l: builtins.readFile (builtins.elemAt l 1)' 2>/dev/null)
+if printf '%s' "$w" | grep -q 'curl -sf --max-time 5 '; then echo "ok   wait script: curl --max-time 5"; else echo "FAIL wait script lacks curl --max-time 5"; r=1; fi
+has systemd.services.recyclarr.after network-online.target
+has systemd.services.recyclarr.wants network-online.target
+# Profiles created by a later sync still get Radarr's languages: radarr-profiles after each
+# successful sync. It pulls nothing in (no loop) and is not RemainAfterExit (runs every time).
+chk systemd.services.recyclarr.unitConfig.OnSuccess '["radarr-profiles.service"]'
+chk systemd.services.radarr-profiles.wants '[]'
+chk systemd.services.radarr-profiles.requires '[]'
+chk systemd.services.radarr-profiles.wantedBy '[]'
+hasnt systemd.services.radarr-profiles.after recyclarr
+hasnt systemd.services.radarr-profiles.serviceConfig RemainAfterExit
+hasnt systemd.services.radarr-profiles.serviceConfig Restart
+chk systemd.services.radarr-profiles.serviceConfig.Type '"oneshot"'
+chk systemd.services.radarr-profiles.serviceConfig.CapabilityBoundingSet '""'
+# The declaration is ExecStart's last word; substring keeps its store context (split doesn't).
+v=$(nix eval --json "$c.systemd.services.radarr-profiles.serviceConfig.ExecStart" --apply 's: let n = builtins.stringLength (builtins.elemAt (builtins.split " " s) 4); in builtins.fromJSON (builtins.readFile (builtins.substring (builtins.stringLength s - n) n s))' 2>/dev/null || echo MISSING)
+want='{"radarr":{"apiBase":"/api/v3","apiKeyFile":"/run/secrets/radarr_api_key","qualityProfileLanguages":{"Any language":"Any","HD Bluray + WEB":"Any"},"url":"http://127.0.0.1:7878"}}'
+if [ "$v" = "$want" ]; then echo "ok   radarr-profiles declaration: profiles only"; else echo "FAIL radarr-profiles declaration = $v (want $want)"; r=1; fi
 chk systemd.timers.recyclarr.timerConfig.OnCalendar '"*-*-* 05:00:00"'
 y='y: let s = y.services.recyclarr.configuration; in'
 ychk() { v=$(nix eval --json "$c" --apply "$y $1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   recyclarr: $1"; else echo "FAIL recyclarr: $1 = $v (want $2)"; r=1; fi; }
