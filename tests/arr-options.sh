@@ -34,6 +34,8 @@ done
 # Web pages: home network and the namespace (Prowlarr) only; never the VPS tunnel.
 has networking.firewall.extraInputRules 'ip saddr 192.168.1.0/24 tcp dport { 7878, 8989 } accept'
 has networking.firewall.extraInputRules 'iifname \"surf-br\" ip saddr 192.168.15.1 tcp dport { 7878, 8989 } accept'
+# Prowlarr in surf may open connections to the apps on the host's bridge address, nothing else.
+chk vpnNamespaces.surf.allowedEgress '["192.168.15.5"]'
 rules=$(nix eval --raw "$c.networking.firewall.extraInputRules" 2>/dev/null)
 if printf '%s\n' "$rules" | grep '10\.77' | grep -qE '7878|8989'; then echo "FAIL a rule opens 7878/8989 to 10.77"; r=1; else echo "ok   no 10.77 rule for 7878/8989"; fi
 hasnt networking.firewall.allowedTCPPorts 7878

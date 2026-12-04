@@ -273,6 +273,12 @@ in
         tags = [ ];
       }) apps;
 
+      # Prowlarr (in surf) pushes its indexers to the apps at the bridge address. The namespace's
+      # kill switch drops every new connection out of the veth except to allowedEgress (nothing
+      # else is exempted, and traffic to the host's own address is not masqueraded: the firewall
+      # rule below still sees 192.168.15.1).
+      vpnNamespaces.surf.allowedEgress = [ "192.168.15.5" ];
+
       networking.firewall.extraInputRules = ''
         ip saddr 192.168.1.0/24 tcp dport { 7878, 8989 } accept
         iifname "surf-br" ip saddr 192.168.15.1 tcp dport { 7878, 8989 } accept

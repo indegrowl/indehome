@@ -2,8 +2,9 @@
 # the `surf` namespace (fake Surfshark and clients from tests/surf-fixture.nix). Checks: the three
 # setups apply their declarations through the real APIs and a second run changes nothing; each
 # app's qBittorrent client passes the app's own test against the real qBittorrent; Prowlarr's two
-# applications push its indexers into the apps, also when prowlarr-setup ran while the apps were
-# down; Recyclarr builds the declared profiles from a pinned TRaSH Guides checkout, a failed sync
+# applications reach the apps from inside surf and the apps call Prowlarr back (the indexers
+# themselves can't be saved offline: checked on the laptop), also when prowlarr-setup ran while
+# the apps were down; Recyclarr builds the declared profiles from a pinned TRaSH Guides checkout, a failed sync
 # leaves the apps and setups alone, and Radarr's profile language ends up Any even when the
 # profiles appear after radarr-setup ran; an import hardlinks from downloads/ (group media under
 # the apps' PrivateUsers hardening); the web pages answer the LAN only; no test secret reaches
@@ -242,11 +243,6 @@ pkgs.testers.runNixOSTest {
             for k, v in want_n.items():
                 assert naming.get(k) == v, f"{app}: {k} = {naming.get(k)!r}, want {v!r}"
 
-    SIX = {"1337x", "The Pirate Bay", "YTS", "Nyaa", "EZTV", "RuTracker"}
-
-    def synced_indexers(app):
-        return {re.sub(r" \(Prowlarr\)$", "", i["name"]) for i in api(app, "/indexer")}
-
     def check_applications():
         apps = {a["name"]: a for a in api("prowlarr", "/applications")}
         assert sorted(apps) == ["Radarr", "Sonarr"], list(apps)
@@ -255,18 +251,24 @@ pkgs.testers.runNixOSTest {
             f = fields(a)
             port = 7878 if name == "Radarr" else 8989
             assert (f["prowlarrUrl"], f["baseUrl"]) == ("http://192.168.15.1:9696", f"http://192.168.15.5:{port}"), f
+        return apps
 
     with subtest("prowlarr applications"):
-        check_applications()
-        api("prowlarr", "/command", "POST", {"name": "ApplicationIndexerSync"})
-        # Each app gets the indexers that serve its categories (EZTV is TV only, YTS movies only).
-        laptop.wait_until_succeeds(f"curl -sf -H 'X-Api-Key: {KEYS['radarr']}' {URLS['radarr']}/indexer | jq -e 'length >= 4'", timeout=timedelta(seconds=180))
-        laptop.wait_until_succeeds(f"curl -sf -H 'X-Api-Key: {KEYS['sonarr']}' {URLS['sonarr']}/indexer | jq -e 'length >= 4'", timeout=timedelta(seconds=180))
-        laptop.sleep(duration=timedelta(seconds=10))
-        r, s = synced_indexers("radarr"), synced_indexers("sonarr")
-        print("radarr indexers:", sorted(r), "sonarr indexers:", sorted(s))
-        assert r <= SIX and s <= SIX and r | s == SIX, (r, s)
-        assert "YTS" in r and "EZTV" in s, (r, s)
+        apps = check_applications()
+        # Prowlarr's own test: from inside surf, it reaches each app at its baseUrl with its key
+        # (the masked key is taken from Prowlarr's database).
+        for a in apps.values():
+            api("prowlarr", "/applications/test", "POST", a)
+        # Enabling fullSync (prowlarr-setup, at boot) made Prowlarr add its indexers to each app,
+        # and each app then tested them through Prowlarr's Torznab endpoint at prowlarrUrl: both
+        # directions work. The VM has no internet in surf, so every indexer fails in Prowlarr and
+        # the app refuses to save it (its own connection test, which forceSave doesn't skip).
+        # Prowlarr then backs off from the failing applications, so a new ApplicationIndexerSync
+        # does nothing for a while. The indexers appearing in the apps is checked on the laptop
+        # (Task 4).
+        for app in ["Radarr", "Sonarr"]:
+            laptop.succeed(f"journalctl -b -o cat -t {app} | grep -qE 'GET\\] http://192\\.168\\.15\\.1:9696/[0-9]+/api'")
+        laptop.fail("journalctl -b -o cat -t Prowlarr | grep -F 192.168.15.5 | grep -qE '401|Unauthorized|timed out|refused'")
 
     with subtest("prowlarr-setup before the apps"):
         # A fresh install: Sonarr's application doesn't exist yet and both apps are down.
@@ -350,13 +352,15 @@ pkgs.testers.runNixOSTest {
         laptop.wait_until_succeeds("systemctl is-active radarr-setup.service", timeout=timedelta(seconds=300))
         after_retry = recyclarr_runs()
         print(f"recyclarr starts: before {runs}, after the failed start {after_fail}, after the retry {after_retry}; NRestarts {prop('radarr-setup.service', 'NRestarts')}")
+        # Observed: the failed start ran Recyclarr once, and the automatic retry ran it again.
         assert after_fail == runs + 1, (runs, after_fail)
+        assert after_retry == after_fail + 1, (after_fail, after_retry)
         setup_finished("radarr")
 
     with subtest("hardlink import"):
         # Written as qBittorrent writes (its user, UMask 0002): Radarr may hardlink it only
         # through group media (fs.protected_hardlinks).
-        laptop.succeed("systemd-run --wait -p User=qbittorrent -p UMask=0002 sh -c 'head -c 1000000 /dev/urandom > /srv/media/downloads/Sintel.2010.1080p.WEB-DL.x264.mkv'")
+        laptop.succeed("systemd-run --wait -p User=qbittorrent -p UMask=0002 -p Environment=PATH=/run/current-system/sw/bin sh -c 'head -c 1000000 /dev/urandom > /srv/media/downloads/Sintel.2010.1080p.WEB-DL.x264.mkv'")
         laptop.succeed("stat -c '%U %G %a' /srv/media/downloads/Sintel.2010.1080p.WEB-DL.x264.mkv | grep -qx 'qbittorrent media 664'")
         # Radarr runs with group media despite PrivateUsers.
         laptop.succeed("grep ^Groups: /proc/$(systemctl show -p MainPID --value radarr.service)/status | grep -qw 2000")
