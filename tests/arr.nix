@@ -83,6 +83,9 @@ pkgs.testers.runNixOSTest {
       virtualisation.memorySize = 6144;
       virtualisation.diskSize = 8192;
       virtualisation.cores = 4;
+      # No way out through QEMU's user network (it reaches the internet where the build has no
+      # sandbox): the test must pass offline.
+      virtualisation.restrictNetwork = true;
       # Sparse: 12G leaves more free than the declared minimumFreeSpaceWhenImporting (10240 MB).
       indehome.media.imageSize = "12G";
       indehome.music.imageSize = "256M";
@@ -200,6 +203,11 @@ pkgs.testers.runNixOSTest {
     vpn.wait_for_unit("nginx.service")
     vpn.wait_for_unit("dnsmasq.service")
     laptop.wait_for_unit("surf.service")
+
+    with subtest("offline"):
+        laptop.wait_for_unit("network.target")
+        laptop.fail("curl -s --max-time 5 -o /dev/null https://api.github.com")
+        laptop.fail("curl -s --max-time 5 -o /dev/null http://1.1.1.1")
 
     with subtest("setups finished"):
         for app in ["radarr", "sonarr", "prowlarr"]:
@@ -407,6 +415,20 @@ pkgs.testers.runNixOSTest {
             assert out.startswith("302 ") and "loginFailed=true" in out, out
             lan.fail(f"grep -q {cookie} /tmp/jar2")
             lan.fail(f"curl -sf http://192.168.1.5:{port}/api/v3/system/status")
+
+    with subtest("kill switch holds with the apps' exemption"):
+        laptop.succeed("in-surf curl -sf --max-time 5 http://whatsmyip.test | grep -qx 10.14.0.2")
+        laptop.succeed("nft add table inet killtest; nft add chain inet killtest out '{ type filter hook output priority 0; }'; nft add rule inet killtest out udp dport 51820 drop")
+        laptop.fail("in-surf curl -sf --max-time 5 http://whatsmyip.test")
+        laptop.fail("ip netns exec surf curl -sf --max-time 5 http://192.168.1.20")
+        # The exemption (allowedEgress) is the host's bridge address, and only its opened ports.
+        laptop.fail("ip netns exec surf curl -s --max-time 5 -o /dev/null http://192.168.15.5:22")
+        laptop.fail("ip netns exec surf curl -s --max-time 5 -o /dev/null http://192.168.15.5:9999")
+        laptop.fail("ip netns exec surf curl -s --max-time 5 -o /dev/null http://192.168.1.5:7878/ping")
+        for port in PORTS.values():
+            laptop.succeed(f"ip netns exec surf curl -sf --max-time 5 http://192.168.15.5:{port}/ping")
+        laptop.succeed("nft delete table inet killtest")
+        laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=timedelta(seconds=60))
 
     with subtest("no secret in the journal"):
         laptop.fail("journalctl -b | grep -qE 'prowlarr-pass|radarr-pass|sonarr-pass|qbt-pass|ru-pass|${prowlarrKey}|${radarrKey}|${sonarrKey}'")
