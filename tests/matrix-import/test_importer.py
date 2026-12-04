@@ -399,6 +399,10 @@ class ImportTests(Base):
         self.assertEqual(self.sleeps, [1.5])
         self.assertEqual(len(self.fake.tagged(room)), 1)
 
+    def test_upload_limit_is_512_mb(self):
+        # owner, 2026-12-04: Synapse's max_upload_size is 512M on the laptop and the build
+        self.assertEqual(self.client().max_upload, 512 * 2**20)
+
     def test_upload_too_large(self):
         small, big = self.dir / "small.bin", self.dir / "big.bin"
         small.write_bytes(b"1234")

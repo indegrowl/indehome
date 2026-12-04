@@ -11,7 +11,7 @@
       enable_registration = false;
       federation_domain_whitelist = [ ];
       url_preview_enabled = false;
-      max_upload_size = "100M";
+      max_upload_size = "512M";
       presence.enabled = true;
       database.name = "psycopg2";
       listeners = [{

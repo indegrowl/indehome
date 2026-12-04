@@ -22,6 +22,8 @@ app $s.settings.listeners 'l: (builtins.head l).x_forwarded' true
 has $s.settings.listeners '"client"'
 hasnt $s.settings.listeners federation
 chk $s.settings.database.name '"psycopg2"'
+# Uploads up to 512 MB (owner, 2026-12-04), the same on the build VM.
+chk $s.settings.max_upload_size '"512M"'
 chk systemd.services.matrix-synapse.serviceConfig.MemoryMax '"512M"'
 has services.postgresql.ensureDatabases '"matrix-synapse"'
 has services.postgresql.ensureUsers '"ensureDBOwnership":true,"name":"matrix-synapse"'
@@ -134,6 +136,7 @@ hasnt $s.settings matrix_authentication_service
 chk $s.settings.enable_registration false
 chk $s.settings.federation_domain_whitelist '[]'
 chk $s.settings.server_name '"unset.invalid"'
+chk $s.settings.max_upload_size '"512M"'
 app $s.settings.listeners 'l: (builtins.head l).port' 8008
 # Synapse's files are copied from the shared /work to its runtime directory; its media on the VM's disk.
 chk $s.settings.app_service_config_files '["/run/matrix-synapse/registration.yaml"]'

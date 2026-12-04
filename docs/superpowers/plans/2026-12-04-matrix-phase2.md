@@ -24,7 +24,7 @@
 - Sources merge **strictly by time**, with no visible source marker. Sort key `(ts_ms, SOURCE_RANK[source], seq)`, with `SOURCE_RANK = {"whatsapp": 0, "telegram": 1}` and `seq` = Telegram `id` / WhatsApp `sort_id`. The order must be the same on every run.
 - Every event's content carries `"org.indehome.import": {"source": "<telegram|whatsapp>", "id": "<source id>", "part": "<msg|edit|reaction:<n>>"}`.
 - Room: created by `@indegrowl` with preset `trusted_private_chat`, `is_direct: true`, `@lunastixx` invited and joined, `m.room.history_visibility: shared`, **no `m.room.encryption`**, no name or avatar, and listed in both accounts' `m.direct`.
-- One send at a time, in order. Transaction ID = hex `sha256(room_id + "\0" + source_id + "\0" + part)`. Uploads are deduplicated by SHA-256. A file over 100 MB stops the build.
+- One send at a time, in order. Transaction ID = hex `sha256(room_id + "\0" + source_id + "\0" + part)`. Uploads are deduplicated by SHA-256. A file over 512 MB stops the build (owner, 2026-12-04: max_upload_size 512M on both).
 - Both accounts are muted in the room while posting (`PUT /pushrules/global/room/{roomId}` `{"actions": []}`, deleted at the end). At the end, both accounts' `m.fully_read` and `m.read` are set to the last event.
 - Exact copy: `"🔒 View-once photo"`, `"🔒 View-once video"`, `"📷 Photo not available"`, `"🎥 Video not available"`, `"🎤 Voice message not available"`, `"📎 File not available"`, `"📞 Call, <n> min"`, `"📹 Video call, <n> min"`, `"📞 Missed call"` (`<1 min` under 60 s, otherwise rounded up), `"Forwarded from <name>"` / `"Forwarded"`. A caption goes on the next line.
 - The move never deletes media on the laptop (it only adds files) and never touches MAS or its database.
@@ -329,7 +329,7 @@ Types: 0 text; 1 image; 2 audio (voice when under `WhatsApp Voice Notes` or opus
 - Produces:
   ```python
   class Client:
-      def __init__(self, base_url: str, as_token: str, *, retries: int = 8, sleep=time.sleep, max_upload: int = 100 * 2**20)
+      def __init__(self, base_url: str, as_token: str, *, retries: int = 8, sleep=time.sleep, max_upload: int = 512 * 2**20)
       server_name: str                               # from GET /_matrix/client/v3/account/whoami with the as_token alone
       def user(self, who: str) -> str               # "owner" -> "@indegrowl:<server>", "bhavana" -> "@lunastixx:<server>"
       def create_room(self) -> str                  # the room rules in Global Constraints; bhavana joins
