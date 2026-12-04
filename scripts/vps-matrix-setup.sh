@@ -10,6 +10,8 @@
 #
 # Escape hatches, once you have decided what to do about what the survey found:
 #   EXTRA_TCP / EXTRA_UDP   space-separated ports to allow (survey and firewall)
+#   BLOCK_TCP / BLOCK_UDP   space-separated ports you have seen listening and want closed: the
+#                           survey acknowledges them, the firewall keeps dropping them
 #   ALLOW_DOCKER=1          allow Docker being active; the firewall accepts docker0 and br-*
 #
 # Caddy: the owner's main /etc/caddy/Caddyfile is never replaced. Our site blocks go to
@@ -30,6 +32,8 @@ DOCKER_CHECK=${DOCKER_CHECK:-systemctl is-active docker}
 CADDY=${CADDY:-caddy}
 EXTRA_TCP=${EXTRA_TCP:-}
 EXTRA_UDP=${EXTRA_UDP:-}
+BLOCK_TCP=${BLOCK_TCP:-}
+BLOCK_UDP=${BLOCK_UDP:-}
 ALLOW_DOCKER=${ALLOW_DOCKER:-0}
 LAPTOP=10.77.0.2   # the laptop's end of the WireGuard tunnel
 SYNAPSE=$LAPTOP:8008
@@ -222,7 +226,7 @@ write_if_changed() {
 # survey: read-only. Stops (exit 1) before anything changes when the new default-drop
 # firewall could cut something that works today.
 survey() {
-  local listeners busy stray ssh_ok tcp_ok udp_ok
+  local listeners busy stray blocked ssh_ok tcp_ok udp_ok
   caddy_hook_check
   tcp_ok=" 22 80 443 $EXTRA_TCP "
   udp_ok=" 51820 41641 443 $EXTRA_UDP "
@@ -259,18 +263,23 @@ survey() {
     exit 1
   fi
 
-  stray=$(awk -v tcp="$tcp_ok" -v udp="$udp_ok" '
+  stray=$(awk -v tcp="$tcp_ok" -v udp="$udp_ok" -v btcp=" $BLOCK_TCP " -v budp=" $BLOCK_UDP " '
       $3 == "caddy" && ($2 == 80 || $2 == 443) { next }
       $3 == "tailscaled" { next }
       $1 == "udp" && ($2 == 68 || $2 == 546) { next }
       { ok = ($1 == "tcp") ? tcp : udp
-        if (index(ok, " " $2 " ") == 0) print }' <<<"$rows")
+        bl = ($1 == "tcp") ? btcp : budp
+        if (index(ok, " " $2 " ") == 0 && index(bl, " " $2 " ") == 0) print }' <<<"$rows")
   if [ -n "$stray" ]; then
     echo "These listeners are open to the network on ports the new firewall would block (proto port process):" >&2
     echo "$stray" >&2
-    echo "Stopping before changing anything. Decide with Claude, then rerun with EXTRA_TCP / EXTRA_UDP." >&2
+    echo "Stopping before changing anything. Decide with Claude, then rerun with EXTRA_TCP / EXTRA_UDP (allow) or BLOCK_TCP / BLOCK_UDP (keep closed)." >&2
     exit 1
   fi
+  blocked=$(awk -v btcp=" $BLOCK_TCP " -v budp=" $BLOCK_UDP " '
+      { bl = ($1 == "tcp") ? btcp : budp
+        if (index(bl, " " $2 " ") != 0) print "will block: " $1, $2, $3 }' <<<"$rows")
+  [ -z "$blocked" ] || echo "$blocked"
 
   if [ "$ALLOW_DOCKER" != 1 ] && [ "$($DOCKER_CHECK 2>/dev/null || true)" = active ]; then
     echo "Docker is running; its containers may reach host services over docker0 or br-*," >&2
@@ -332,7 +341,14 @@ apply() {
 
 main() {
   [ $# -eq 2 ] || usage
-  [[ $EXTRA_TCP$EXTRA_UDP =~ ^[0-9\ ]*$ ]] || { echo "EXTRA_TCP / EXTRA_UDP take port numbers only." >&2; exit 2; }
+  [[ $EXTRA_TCP$EXTRA_UDP$BLOCK_TCP$BLOCK_UDP =~ ^[0-9\ ]*$ ]] || { echo "EXTRA_* and BLOCK_* take port numbers only." >&2; exit 2; }
+  local pr x b
+  for pr in TCP UDP; do
+    eval "x=\$EXTRA_$pr b=\$BLOCK_$pr"
+    for p in $b; do
+      case " $x " in *" $p "*) echo "Port $p is in both EXTRA_$pr and BLOCK_$pr." >&2; exit 2 ;; esac
+    done
+  done
   local cmd=$1 name=$2
   valid_name "$name" || { echo "Bad server name: '$name'" >&2; exit 2; }
   case $cmd in

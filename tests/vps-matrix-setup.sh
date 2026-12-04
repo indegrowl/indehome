@@ -82,6 +82,20 @@ out=$(SS="$W/ss-nossh" bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
 check refuses_without_ssh_on_22 '[ $rc -ne 0 ] && grep -q "TCP 22" <<<"$out"'
 check survey_fails_closed_when_ss_fails '! SS_FAIL=1 bash "$SCRIPT" survey matrix.home.test >/dev/null 2>&1'
 
+# BLOCK_*: listeners the owner wants closed are acknowledged, not opened.
+PASST='tcp LISTEN 0 4096 0.0.0.0:25565 0.0.0.0:* users:(("passt.avx2",pid=5,fd=8))'
+MDNS='udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("systemd-resolve",pid=6,fd=12))
+udp UNCONN 0 0 0.0.0.0:5355 0.0.0.0:* users:(("systemd-resolve",pid=6,fd=11))'
+out=$(SS_EXTRA=$PASST BLOCK_TCP=25565 bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
+check block_tcp_passes_survey '! SS_EXTRA=$PASST bash "$SCRIPT" survey matrix.home.test >/dev/null 2>&1 &&
+  [ $rc -eq 0 ] && grep -q "will block: tcp 25565 passt.avx2" <<<"$out"'
+out=$(SS_EXTRA=$MDNS BLOCK_UDP="5353 5355" bash "$SCRIPT" survey matrix.home.test 2>&1); rc=$?
+check block_udp_passes_survey '! SS_EXTRA=$MDNS bash "$SCRIPT" survey matrix.home.test >/dev/null 2>&1 &&
+  [ $rc -eq 0 ] && grep -q "will block: udp 5353" <<<"$out" && grep -q "will block: udp 5355" <<<"$out"'
+check blocked_port_not_accepted '! BLOCK_TCP=25565 bash "$SCRIPT" nftrules matrix.home.test | grep -q 25565'
+check block_and_extra_conflict '! EXTRA_TCP=25565 BLOCK_TCP=25565 bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1'
+check block_rejects_non_numeric '! BLOCK_UDP="53;ls" bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1 && ! BLOCK_TCP=abc bash "$SCRIPT" nftrules matrix.home.test >/dev/null 2>&1'
+
 # Caddy listening anywhere but 80/443 on a public address: stop, unless allowed.
 CADDY_ALT='tcp LISTEN 0 4096 0.0.0.0:8443 0.0.0.0:* users:(("caddy",pid=9,fd=7))'
 CADDY_ADMIN='tcp LISTEN 0 4096 127.0.0.1:2019 0.0.0.0:* users:(("caddy",pid=9,fd=5))'

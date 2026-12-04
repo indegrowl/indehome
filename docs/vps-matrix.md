@@ -73,9 +73,10 @@ ssh root@srv1996183 "EXTRA_TCP='8443' EXTRA_UDP='' ALLOW_DOCKER=1 bash -s -- app
 ```
 
 - `EXTRA_TCP` / `EXTRA_UDP`: space-separated ports the survey accepts and the firewall allows.
+- `BLOCK_TCP` / `BLOCK_UDP`: space-separated ports you have seen listening (for example mDNS/LLMNR from systemd-resolved, or an unused container) and want closed. The survey prints `will block: ...` and carries on; the firewall does not accept them, so the default-drop policy keeps them closed. Nothing is stopped. A port in both `EXTRA_*` and `BLOCK_*` for the same protocol is an error.
 - `ALLOW_DOCKER=1`: the survey passes with Docker running, and the firewall accepts `docker0` and `br-*`.
 
-Use the same variables on every rerun, or the table goes back to the default.
+Pass the same `EXTRA_*`, `BLOCK_*` and `ALLOW_DOCKER` variables to `apply` on every rerun, or the table goes back to the default.
 
 SSH password login stays on. fail2ban is what limits guessing.
 
