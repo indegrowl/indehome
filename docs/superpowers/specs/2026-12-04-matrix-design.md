@@ -21,7 +21,7 @@ The goal, in the owner's words: **host Matrix, create two accounts, create a cha
 
 ### Goals
 - Phase 1: a working Matrix server reachable from anywhere, two accounts, a shared room, every feature checked from both accounts.
-- Phase 2: the **full Telegram history** of the owner's chat with Bhavana in their Matrix room, every message under its real sender (`@indegrowl` or `@lunastixx`) at its original time, with photos, voice notes, replies and reactions.
+- Phase 2: the **full WhatsApp and Telegram history** of the owner's chat with Bhavana in their Matrix room, every message under its real sender (`@indegrowl` or `@lunastixx`) at its original time, with photos, voice notes, replies and reactions.
 - Everything declared in the repo, backed up, rebuildable on another laptop.
 
 ### Non-goals
@@ -50,6 +50,7 @@ The goal, in the owner's words: **host Matrix, create two accounts, create a cha
 - **Minecraft is dropped from the indehome plan. (owner, 2026-12-04)**
 - **The chat comes from a Telegram Desktop export, through an importer written here. (owner)** No ready-made Telegram-export-to-Matrix importer exists (searched 2026-12-04). References to clone and read, not copy: **rc2matrix** (Rocket.Chat → Synapse through an appservice with original timestamps: the Matrix side), **telegram2mm** (Telegram export → Mattermost: reading the export), Telegram's export schema (core.telegram.org/import-export), and **mautrix-telegram** for how Telegram content maps to Matrix (AGPL: ideas only, no copied code in this repo). **(Claude's call on the references)**
 - **Few years of chat: careful over fast; taking time is fine. (owner)**
+- **The older WhatsApp chat comes in too, before the Telegram one. (owner, 2026-12-04)** The owner and Bhavana chatted on WhatsApp before Telegram; Bhavana has lost that chat, and the owner wants to surprise her with it. The room's history reads WhatsApp era → Telegram era → Matrix. The owner's Android still holds it (to confirm). Keep it a surprise: nothing in phases 1–2 tells her.
 
 ## Approaches
 
@@ -126,13 +127,21 @@ Phase 2 gets its own plan after phase 1 is built and the owner's first export is
 - **Checks after a run:** message and media counts match the export; the oldest messages, a photo, a voice note and a reply are spot-checked from both accounts.
 - **Before the run:** measure the export (messages, media size) and check the space; the SSD keeps about 177 GB free and Drive has 5 TB, expected fine at a few GB.
 
+### WhatsApp
+- **Order matters:** Matrix shows a room in the order messages were added, so the WhatsApp history is imported first, then Telegram, in one run on handover day. **(Claude's call)** A small notice can mark where the chat moved to Telegram. **(proposal)**
+- **Two ways to get it off the owner's phone:**
+  1. **WhatsApp's "Export chat"** (a `.txt` plus media files). Easy, but Android caps it at roughly the most recent 10,000 messages with media (more without); times only to the minute; no replies or reactions. Too lossy for years of chat.
+  2. **WhatsApp's own encrypted backup, with a 64-digit key the owner chooses** (end-to-end encrypted backup setting), saved on the phone, then opened on the desktop with an open-source tool such as wa-crypt-tools. That gives WhatsApp's full message database: every message, exact times, replies, reactions; media comes from the phone's WhatsApp media folder. **(proposal: this one, export as fallback)** No root needed; the key and the decrypted database are private and stay in `/home/home/data`.
+- The importer gets a second reader (WhatsApp) beside the Telegram one; senders are mapped to `@indegrowl` / `@lunastixx`. What the phone no longer has (media deleted over the years) can't come back; the importer marks missing media instead of failing.
+- Phase 2's checks cover both: counts per source, and spot-checks of the oldest WhatsApp messages.
+
 ### Dry runs, then the real import
 1. Import an export into a throwaway room; check it from both accounts; delete it. Repeat until right.
-2. **Handover day:** the owner makes a fresh export from Telegram Desktop; from then on they stop writing on Telegram. The importer creates the real room with both accounts and imports everything. Test rooms are deleted.
+2. **Handover day:** the owner makes a fresh export from Telegram Desktop; from then on they stop writing on Telegram. The importer creates the real room with both accounts and imports WhatsApp, then Telegram. Test rooms are deleted.
 3. Bhavana installs Element X, logs in as `@lunastixx` and **changes her password at once**; every session the owner had on her account is logged out. Her iPhone's push is checked with her.
 
 ### Done when
-The real room holds the full history: counts match the export, spot-checks pass from both accounts, nothing is duplicated, and both are chatting there.
+The real room holds the full WhatsApp and Telegram history: counts match each source, spot-checks pass from both accounts, nothing is duplicated, and both are chatting there.
 
 ## Left to the builder
 - Exact NixOS options, ports, Postgres layout, memory numbers (within the budget above).
