@@ -38,6 +38,7 @@
         media-storage = import ./tests/media-storage.nix { inherit pkgs inputs; };
         qbittorrent-vpn = import ./tests/qbittorrent-vpn.nix { inherit pkgs inputs; };
         prowlarr = import ./tests/prowlarr.nix { inherit pkgs inputs; };
+        arr = import ./tests/arr.nix { inherit pkgs inputs; };
         matrix = import ./tests/matrix.nix { inherit pkgs inputs; };
         matrix-build-vm = import ./tests/matrix-build.nix { inherit pkgs inputs; };
         connectivity-guard = pkgs.runCommand "connectivity-guard-tests"
