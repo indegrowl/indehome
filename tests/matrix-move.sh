@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Tests for pkgs/matrix-move.sh with stubbed system commands that log their argv.
+# Run: bash tests/matrix-move.sh pkgs/matrix-move.sh
+set -uo pipefail
+SCRIPT=$(realpath "${1:?usage: matrix-move.sh <path to pkgs/matrix-move.sh>}")
+fails=0
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+
+# Stubs: each logs "<name> <argv>" to $LOG. pg_dump writes a fake database; pv passes its file
+# (or stdin) through; pg_restore logs what it read on stdin (FAIL_RESTORE=1: fails a restore);
+# systemctl is-active says inactive unless SYNAPSE_ACTIVE=1; psql gives the database size.
+mkdir "$W/bin"
+stub() { printf '#!/usr/bin/env bash\necho "%s $*" >> "$LOG"\n%s\n' "$1" "${2:-}" > "$W/bin/$1"; chmod +x "$W/bin/$1"; }
+stub systemctl '[ "$1" = is-active ] && { [ "${SYNAPSE_ACTIVE:-0}" = 1 ]; exit; }; exit 0'
+stub runuser 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
+stub pg_dump 'echo DATABASE-CONTENT-SECRET'
+stub psql 'echo 4242'
+stub pv 'f=""; for a; do f=$a; done; if [ -f "$f" ]; then cat "$f"; else cat; fi'
+stub pg_restore 'case " $* " in *" --list "*) exit 0 ;; esac; echo "pg_restore-stdin $(cat)" >> "$LOG"; [ "${FAIL_RESTORE:-0}" = 1 ] && exit 1; exit 0'
+stub dropdb
+stub createdb
+stub rsync
+stub chown
+stub id 'echo 0'
+export PATH="$W/bin:$PATH"
+
+# A fresh laptop: Synapse's data dir with a signing key and two media files; an empty move dir.
+setup() {
+  T=$W/$1; mkdir -p "$T/synapse/media_store/local_content/ab" "$T/build/media_store"
+  echo key > "$T/synapse/homeserver.signing.key"
+  echo m1 > "$T/synapse/media_store/local_content/ab/one"
+  echo m2 > "$T/synapse/media_store/local_content/ab/two"
+  echo BUILD-DUMP > "$T/build/build.dump"
+  export LOG=$T/log MATRIX_MOVE_DIR=$T/move \
+    MATRIX_MOVE_MEDIA=$T/synapse/media_store MATRIX_MOVE_KEY=$T/synapse/homeserver.signing.key
+  : > "$LOG"
+}
+# line N of the first log line matching a fixed string (0 if absent)
+at() { grep -nF -- "$1" "$LOG" | head -n1 | cut -d: -f1 | grep . || echo 0; }
+
+setup snap
+out=$(bash "$SCRIPT" snapshot 2>&1); rc=$?
+stop=$(at 'systemctl stop matrix-synapse'); dump=$(at 'pg_dump -Fc matrix-synapse')
+check snapshot_stops_and_dumps '[ $rc -eq 0 ] && [ "$stop" -gt 0 ] && [ "$dump" -gt "$stop" ] \
+  && [ "$(cat $T/move/snapshot.dump)" = DATABASE-CONTENT-SECRET ] && [ "$(cat $T/move/signing.key)" = key ] \
+  && [ "$(cat $T/move/media.list)" = "$(printf "local_content/ab/one\nlocal_content/ab/two")" ] \
+  && ! grep -q "systemctl start" $LOG'
+check snapshot_is_private '[ "$(stat -c %a $T/move)" = 700 ] && [ "$(stat -c %a $T/move/snapshot.dump)" = 600 ] && [ "$(stat -c %a $T/move/signing.key)" = 600 ]'
+check never_prints_database '! grep -q DATABASE-CONTENT <<<"$out"'
+
+setup nosnap
+out=$(bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
+check apply_requires_snapshot '[ $rc -ne 0 ] && ! grep -q dropdb $LOG && ! grep -q "systemctl start" $LOG'
+
+setup running
+bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
+out=$(SYNAPSE_ACTIVE=1 bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
+check apply_requires_synapse_stopped '[ $rc -ne 0 ] && ! grep -q dropdb $LOG'
+
+setup fail
+bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
+out=$(FAIL_RESTORE=1 bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
+check move_stops_on_restore_error '[ $rc -ne 0 ] && grep -qF "run '"'"'matrix-move rollback'"'"'" <<<"$out" \
+  && ! grep -q "systemctl start" $LOG && ! grep -q "^rsync" $LOG'
+
+setup apply
+bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
+out=$(bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
+check apply_restores_build '[ $rc -eq 0 ] && grep -qx "pg_restore-stdin BUILD-DUMP" $LOG \
+  && [ $(at "dropdb") -lt $(at "createdb -O matrix-synapse matrix-synapse") ] \
+  && [ $(at "rsync") -gt $(at "pg_restore-stdin") ] && [ $(at "chown -R matrix-synapse:matrix-synapse") -gt $(at "rsync") ] \
+  && [ $(at "systemctl start matrix-synapse") -gt $(at "chown -R") ]'
+rs=$(grep '^rsync' $LOG)
+check apply_never_deletes_media 'grep -q -- "--ignore-existing" <<<"$rs" && ! grep -q -- "--delete" <<<"$rs" \
+  && grep -qF -- "$T/build/media_store/ $T/synapse/media_store/" <<<"$rs"'
+
+setup rollback
+bash "$SCRIPT" snapshot >/dev/null 2>&1; : > "$LOG"
+out=$(bash "$SCRIPT" rollback 2>&1); rc=$?
+check rollback_restores_snapshot '[ $rc -eq 0 ] && [ $(at "systemctl stop matrix-synapse") -gt 0 ] \
+  && grep -qx "pg_restore-stdin DATABASE-CONTENT-SECRET" $LOG \
+  && [ $(at "systemctl start matrix-synapse") -gt $(at "pg_restore-stdin") ] && ! grep -q "^rsync" $LOG'
+check rollback_never_prints_database '! grep -q DATABASE-CONTENT <<<"$out"'
+
+# Progress with an ETA on every long step: pv -s <bytes> after pg_dump (database size) and in
+# front of every pg_restore (the dump's size), and rsync with --info=progress2.
+setup eta
+bash "$SCRIPT" snapshot >/dev/null 2>&1
+bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1
+bash "$SCRIPT" rollback >/dev/null 2>&1
+restores=$(grep -c '^pg_restore-stdin' $LOG)
+pvs=$(grep -cE "^pv .*-s ($(stat -c %s $T/build/build.dump) $T/build/build.dump|$(stat -c %s $T/move/snapshot.dump) $T/move/snapshot.dump)\$" $LOG)
+check shows_eta '[ "$restores" -eq 2 ] && [ "$pvs" -eq 2 ] && grep -qE "^pv .*-s 4242( |\$)" $LOG \
+  && grep "^rsync" $LOG | grep -q -- "--info=progress2"'
+
+setup usage
+bash "$SCRIPT" >/dev/null 2>&1; rc1=$?
+bash "$SCRIPT" bogus >/dev/null 2>&1; rc2=$?
+check bad_usage_fails '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && [ ! -s $LOG ]'
+
+echo "$fails failed"; [ $fails -eq 0 ]

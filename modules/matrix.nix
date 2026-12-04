@@ -53,8 +53,33 @@ let
       exec ${accountsScript} ${lib.concatStringsSep " " (lib.mapAttrsToList
         (user: _: "${lib.escapeShellArg user}=\"$CREDENTIALS_DIRECTORY/password-${user}\"") cfg.accounts)}
   '';
+
+  # mas-cli for the admin (root): MAS's own dynamic user (peer auth to its database) and the same
+  # config MAS runs with, exactly as matrix-accounts gets it. Usage: mas-admin <mas-cli args...>
+  masAdmin = pkgs.writeShellScriptBin "mas-admin" ''
+    set -eu
+    [ "$(${lib.getExe' pkgs.coreutils "id"} -u)" = 0 ] || { echo "mas-admin: run as root" >&2; exit 1; }
+    exec ${lib.getExe' config.systemd.package "systemd-run"} --quiet --wait --pipe --collect \
+      -p DynamicUser=yes -p User=matrix-authentication-service \
+      -p LoadCredential=config-0:${cfg.masRuntimeConfig} \
+      -p LoadCredential=signing-key:${cfg.masSigningKeyFile} \
+      -p RuntimeDirectory=mas-admin -p UMask=0077 \
+      ${lib.getExe pkgs.bash} -c '${lib.getExe' pkgs.gettext "envsubst"} "\$CREDENTIALS_DIRECTORY" < ${masStoreConfig} > "$RUNTIME_DIRECTORY/config.yaml" && exec ${mas.package}/bin/mas-cli "$@" --config "$RUNTIME_DIRECTORY/config.yaml" --config "$CREDENTIALS_DIRECTORY/config-0"' \
+      mas-admin "$@"
+  '';
+
+  # Moves the Synapse database built on the desktop onto the laptop, and back (pkgs/matrix-move.sh).
+  matrixMove = pkgs.writeShellScriptBin "matrix-move" ''
+    export PATH=${lib.makeBinPath [ config.services.postgresql.package config.systemd.package
+      pkgs.util-linux pkgs.coreutils pkgs.findutils pkgs.pv pkgs.rsync ]}:$PATH
+    export MATRIX_MOVE_MEDIA=${config.services.matrix-synapse.settings.media_store_path}
+    export MATRIX_MOVE_KEY=${config.services.matrix-synapse.settings.signing_key_path}
+    exec ${lib.getExe pkgs.bash} ${../pkgs/matrix-move.sh} "$@"
+  '';
 in
 {
+  imports = [ ./matrix-synapse-common.nix ];
+
   options.indehome.matrix = {
     synapseRuntimeConfig = lib.mkOption {
       type = lib.types.str;
@@ -82,28 +107,10 @@ in
   };
 
   config = {
-    services.matrix-synapse = {
-      enable = true;
-      extraConfigFiles = [ cfg.synapseRuntimeConfig ];
-      settings = {
-        server_name = "unset.invalid"; # stand-in, see the top
-        enable_registration = false;
-        federation_domain_whitelist = [ ];
-        url_preview_enabled = false;
-        max_upload_size = "100M";
-        presence.enabled = true;
-        database.name = "psycopg2";
-        listeners = [{
-          port = 8008;
-          bind_addresses = [ "0.0.0.0" ];
-          type = "http";
-          tls = false;
-          x_forwarded = true;
-          resources = [{ names = [ "client" ]; compress = true; }];
-        }];
-      };
-    };
+    # Synapse's settings and database: modules/matrix-synapse-common.nix (shared with the build VM).
+    services.matrix-synapse.extraConfigFiles = [ cfg.synapseRuntimeConfig ];
     systemd.services.matrix-synapse.serviceConfig.MemoryMax = "512M";
+    environment.systemPackages = [ masAdmin matrixMove ];
 
     services.matrix-authentication-service = {
       enable = true;
@@ -139,11 +146,7 @@ in
     };
     systemd.services.matrix-authentication-service.serviceConfig.MemoryMax = "128M";
 
-    # Synapse's database (MAS's comes from createDatabase). C collation from modules/postgres.nix.
-    services.postgresql = {
-      ensureDatabases = [ "matrix-synapse" ];
-      ensureUsers = [{ name = "matrix-synapse"; ensureDBOwnership = true; }];
-    };
+    # Synapse's database is in modules/matrix-synapse-common.nix; MAS's comes from createDatabase.
     indehome.postgres.dumpDatabases = [ "matrix-synapse" "matrix-authentication-service" ];
 
     networking.firewall.extraInputRules = ''

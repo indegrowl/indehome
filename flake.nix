@@ -26,6 +26,12 @@
         specialArgs = { inherit inputs; };
         modules = [ ./hosts/indehome ];
       };
+      # The desktop's build VM for the Matrix import (modules/matrix-build.nix).
+      nixosConfigurations.matrix-build = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = { inherit inputs; };
+        modules = [ ./hosts/matrix-build ];
+      };
 
       checks.${system} = {
         ssh-firewall = import ./tests/ssh-firewall.nix { inherit pkgs inputs; };
@@ -33,6 +39,7 @@
         qbittorrent-vpn = import ./tests/qbittorrent-vpn.nix { inherit pkgs inputs; };
         prowlarr = import ./tests/prowlarr.nix { inherit pkgs inputs; };
         matrix = import ./tests/matrix.nix { inherit pkgs inputs; };
+        matrix-build-vm = import ./tests/matrix-build.nix { inherit pkgs inputs; };
         connectivity-guard = pkgs.runCommand "connectivity-guard-tests"
           { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.shellcheck ]; } ''
             shellcheck ${./pkgs/connectivity-guard.sh}
@@ -43,6 +50,12 @@
           { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.util-linux pkgs.shellcheck ]; } ''
             shellcheck ${./pkgs/db-dump.sh}
             bash ${./tests/db-dump.sh} ${./pkgs/db-dump.sh}
+            touch $out
+          '';
+        matrix-move = pkgs.runCommand "matrix-move-tests"
+          { nativeBuildInputs = [ pkgs.bash pkgs.coreutils pkgs.findutils pkgs.gnugrep pkgs.shellcheck ]; } ''
+            shellcheck ${./pkgs/matrix-move.sh}
+            bash ${./tests/matrix-move.sh} ${./pkgs/matrix-move.sh}
             touch $out
           '';
         matrix-accounts = pkgs.runCommand "matrix-accounts-shellcheck"

@@ -1,4 +1,5 @@
-# Checks that modules/matrix.nix sets up Synapse, MAS and the accounts unit as the spec says. Run: scripts/nix.sh sh tests/matrix-options.sh
+# Checks that modules/matrix.nix sets up Synapse, MAS and the accounts unit as the spec says, and that
+# modules/matrix-build.nix gives the build VM the same Synapse. Run: scripts/nix.sh sh tests/matrix-options.sh
 c=.#nixosConfigurations.indehome.config
 r=0
 chk() { v=$(nix eval --json "$c.$1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1 = $v (want $2)"; r=1; fi; }
@@ -112,4 +113,38 @@ if [ -n "$masCfg" ] && printf '%s\n' "$accStart" | grep -qF "$masCfg"; then echo
 for f in 'config-0' 'password-indegrowl' 'password-lunastixx'; do
   if printf '%s\n' "$accStart" | grep -qF "\$CREDENTIALS_DIRECTORY/$f"; then echo "ok   matrix-accounts passes $f"; else echo "FAIL matrix-accounts does not pass $f"; r=1; fi
 done
+# Phase 2: the laptop never loads the import appservice; it gains mas-admin and matrix-move.
+chk $s.settings.app_service_config_files '[]'  # (the key is always there, from nixpkgs: empty)
+has environment.systemPackages mas-admin
+has environment.systemPackages matrix-move
+synV=$(nix eval --json "$c.$s.package.version" 2>/dev/null || echo LAPTOP-MISSING)
+pgV=$(nix eval --json "$c.services.postgresql.package.version" 2>/dev/null || echo LAPTOP-MISSING)
+
+# The build VM: the laptop's Synapse settings and versions, MAS off, no presence or federation
+# sender, Postgres without flushing, no network out but the forwarded SSH port.
+c=.#nixosConfigurations.matrix-build.config
+chk $s.settings.presence.enabled false
+chk $s.settings.federation_sender_instances '[]'
+chk services.postgresql.settings.fsync false
+chk services.postgresql.settings.synchronous_commit '"off"'
+chk services.postgresql.settings.full_page_writes false
+hasnt $s.settings matrix_authentication_service
+chk $s.settings.enable_registration false
+chk $s.settings.federation_domain_whitelist '[]'
+chk $s.settings.server_name '"unset.invalid"'
+app $s.settings.listeners 'l: (builtins.head l).port' 8008
+chk $s.settings.app_service_config_files '["/work/registration.yaml"]'
+chk $s.settings.media_store_path '"/work/media_store"'
+chk $s.settings.signing_key_path '"/work/signing.key"'
+chk $s.extraConfigFiles '["/work/synapse-runtime.yaml"]'
+chk systemd.services.matrix-synapse.serviceConfig.MemoryMax '"4G"'
+chk $s.package.version "$synV"
+chk services.postgresql.package.version "$pgV"
+has services.postgresql.initdbArgs '"--locale=C"'
+has virtualisation.qemu.networkingOptions 'restrict=on'
+has virtualisation.qemu.networkingOptions 'hostfwd=tcp:127.0.0.1:2222-:22'
+chk virtualisation.memorySize 8192
+chk virtualisation.cores 8
+chk virtualisation.diskSize 40960
+has environment.systemPackages matrix-import
 exit $r

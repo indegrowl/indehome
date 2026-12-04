@@ -44,20 +44,6 @@ let
     { printf '{\n\tlocal_certs\n}\n\n'; bash ${../scripts/vps-matrix-setup.sh} caddyfile ${server}; } > $out
   '';
 
-  # mas-cli as the admin would run it: MAS's own user (peer auth to its database) and the same
-  # config MAS runs with (store file with the credentials path filled in, then the runtime file).
-  masAdmin = pkgs.writeShellScriptBin "mas-admin" ''
-    set -eu
-    store=$(grep -o '/nix/store/[^ ]*-config.yaml' "$(systemctl show -p ExecStartPre --value matrix-authentication-service.service | grep -o '/nix/store/[^ ;]*-mas-prepare' | head -1)" | head -1)
-    exec systemd-run --quiet --wait --pipe --collect \
-      -p DynamicUser=yes -p User=matrix-authentication-service \
-      -p LoadCredential=config-0:/etc/matrix-test/mas-runtime.yaml \
-      -p LoadCredential=signing-key:/etc/matrix-test/mas-signing-key \
-      -p RuntimeDirectory=mas-admin \
-      ${pkgs.bash}/bin/bash -c '${pkgs.gettext}/bin/envsubst "\$CREDENTIALS_DIRECTORY" < "$0" > "$RUNTIME_DIRECTORY/config.yaml" && exec ${pkgs.matrix-authentication-service}/bin/mas-cli "$@" --config "$RUNTIME_DIRECTORY/config.yaml" --config "$CREDENTIALS_DIRECTORY/config-0"' \
-      "$store" "$@"
-  '';
-
   dbDump = pkgs.writeShellScriptBin "db-dump.sh" (builtins.readFile ../pkgs/db-dump.sh);
 in
 pkgs.testers.runNixOSTest {
@@ -99,7 +85,7 @@ pkgs.testers.runNixOSTest {
         "matrix-test/mas-signing-key" = { source = signingKey; mode = "0400"; };
       } // lib.mapAttrs' (user: pw: lib.nameValuePair "matrix-test/password-${user}" { text = pw; mode = "0400"; }) passwords;
 
-      environment.systemPackages = [ pkgs.curl masAdmin dbDump ];
+      environment.systemPackages = [ pkgs.curl dbDump ]; # mas-admin comes from modules/matrix.nix
     };
 
     vps = { lib, pkgs, ... }: {
