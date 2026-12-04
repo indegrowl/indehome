@@ -17,9 +17,10 @@
 #                  loses writes that state.sqlite still records, and a resume would skip them.
 #   ssh [CMD...]   run CMD (or a shell) in the VM as root, e.g. `ssh matrix-import measure`.
 #   dump           stop Synapse; write WORK/build.dump and copy the media store to
-#                  WORK/media_store/ (progress and time remaining on stderr). WORK/snapshot.id
-#                  (checked against the snapshot this disk restored) goes to the laptop with
-#                  them: matrix-move apply BUILD_DIR needs build.dump, media_store/, snapshot.id.
+#                  WORK/media_store/ (progress and time remaining on stderr), and
+#                  WORK/build.snapshot-id (the ID of the snapshot this disk restored). The owner
+#                  copies build.dump, build.snapshot-id and media_store/ to the laptop: matrix-move
+#                  apply BUILD_DIR checks build.snapshot-id against the laptop's snapshot.
 #   stop           shut the VM down cleanly (killed after 2 minutes: an unclean stop).
 # The work folder is shared read-write at /work and the two chat sources read-only at
 # /src/telegram and /src/whatsapp; the Postgres database and Synapse's media live on the VM's disk
@@ -109,8 +110,8 @@ start() {
   fi
   [ -s "$WORK/signing.key" ] || die "$WORK/signing.key is missing (the laptop's, from matrix-move snapshot)"
   if [ -s "$WORK/snapshot.dump" ]; then
-    # The snapshot's ID ties the build to it: the VM restores only a dump matching it, and the
-    # dump leaves it next to build.dump, where matrix-move apply checks it against the laptop's.
+    # The snapshot's ID ties the build to it: the VM restores only a dump matching it, and its
+    # dump writes it as build.snapshot-id, which matrix-move apply checks against the laptop's.
     [ -s "$WORK/snapshot.id" ] || die "$WORK/snapshot.id is missing (the laptop's, next to snapshot.dump)"
     if [ ! -e "$WORK/matrix-build.qcow2" ] \
         && [ "$(sha256sum < "$WORK/snapshot.dump" | cut -d' ' -f1)" != "$(cat "$WORK/snapshot.id")" ]; then

@@ -12,11 +12,12 @@
 #   registration.yaml     the appservice (id matrix-import, url null)
 #   signing.key           the laptop's signing key, so every event is signed by the real server
 #   snapshot.dump         the laptop's database (matrix-move snapshot), restored on the first boot
-#   snapshot.id           its ID (sha256), from matrix-move snapshot: the restore checks it, and it
-#                         goes back to the laptop with the build (matrix-move apply checks it)
+#   snapshot.id           its ID (sha256), from matrix-move snapshot: the restore checks it
 #   media_store_seed/     the laptop's media store, copied in on the first boot
 #   ssh_key.pub           the desktop's key for root's SSH login
-#   build.dump, media_store/   the output of matrix-build-dump
+#   build.dump, build.snapshot-id, media_store/   the output of matrix-build-dump: what the owner
+#                         copies to the laptop (build.snapshot-id: the ID of the snapshot it was
+#                         built on, which matrix-move apply checks)
 # Synapse itself never touches the share: the desktop shares it from rootless Podman, where a
 # file Synapse owned would belong to a sub-UID the desktop user can't read, and chown may fail.
 # So its three files are copied to /run/matrix-synapse at each start, and its media store and
@@ -128,11 +129,15 @@ let
         WHERE c.relkind IN ('r', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
       systemctl is-active --quiet matrix-build-db.service \
         || { echo "matrix-build-dump: the first boot's restore did not succeed (journalctl -u matrix-build-db)" >&2; exit 1; }
-      # ${w}/snapshot.id goes to the laptop with the dump: it must be the snapshot this disk restored.
+      # The dump is bound to the snapshot this disk restored: build.snapshot-id (written right
+      # after build.dump) is that snapshot's ID, which matrix-move apply checks on the laptop.
+      # An earlier build's ID never stays next to this dump.
+      rm -f ${w}/build.snapshot-id
       if [ -s ${restored} ]; then
-        [ "$(cat ${w}/snapshot.id 2>/dev/null)" = "$(cat ${restored})" ] \
-          || { echo "matrix-build-dump: ${w}/snapshot.id is not the ID of the snapshot this disk restored ($(cat ${restored})): put that one back" >&2; exit 1; }
-        echo "matrix-build-dump: built on snapshot $(cat ${restored}) (${w}/snapshot.id goes with the dump)" >&2
+        echo "matrix-build-dump: built on snapshot $(cat ${restored})" >&2
+      elif [ -e ${w}/snapshot.id ]; then
+        echo "matrix-build-dump: ${w}/snapshot.id is there, but this disk never restored a snapshot (an empty test database): not a build to move" >&2
+        exit 1
       else
         echo "matrix-build-dump: no snapshot was restored on this disk: matrix-move apply will refuse this build" >&2
       fi
@@ -142,6 +147,9 @@ let
       echo "matrix-build-dump: dumping the database (about $size bytes) to ${w}/build.dump" >&2
       runuser -u postgres -- pg_dump -Fc -Z0 matrix-synapse | pv -f -s "$size" > ${w}/build.dump.new
       mv ${w}/build.dump.new ${w}/build.dump
+      if [ -s ${restored} ]; then
+        install -m 0600 ${restored} ${w}/build.snapshot-id
+      fi
       echo "matrix-build-dump: copying the media store to ${w}/media_store/" >&2
       # Exactly the VM's media store: nothing left over from an earlier build reaches the laptop.
       rsync -rt --delete --info=progress2 --no-inc-recursive ${media}/ ${w}/media_store/ >&2 2> ${w}/rsync.err \

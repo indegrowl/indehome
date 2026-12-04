@@ -353,6 +353,13 @@ pkgs.testers.runNixOSTest {
 
         # The build's dump and media store (scripts/matrix-build.sh dump), back to the laptop.
         # An earlier build's leftover: the dump's media copy is exactly the VM's media store.
+        # A disk that never restored a snapshot (an empty test database) is no build to move while
+        # a snapshot.id is in the work folder (here: the restore's record moved away for a moment).
+        build.succeed("mv /var/lib/postgresql/matrix-build-restored /tmp/restored")
+        out = build.fail("matrix-build-dump 2>&1")
+        assert "this disk never restored a snapshot" in out, out
+        build.succeed("systemctl is-active matrix-synapse.service")  # refused before stopping it
+        build.succeed("mv /tmp/restored /var/lib/postgresql/matrix-build-restored")
         build.succeed("mkdir -p /work/media_store/old && echo orphan > /work/media_store/old/file")
         build.succeed("matrix-build-dump 2>/tmp/dump.log")
         build.succeed("test ! -e /work/media_store/old")
@@ -363,10 +370,10 @@ pkgs.testers.runNixOSTest {
         build.succeed("test -z \"$(find /work ! -user root)\"")
         build.succeed(
             "mkdir -p /tmp/shared/build",
-            "cp /work/build.dump /work/snapshot.id /tmp/shared/build/",
+            "cp /work/build.dump /work/build.snapshot-id /tmp/shared/build/",
             "cp -r /work/media_store /tmp/shared/build/",  # (-r: the shared dir cannot take ownership)
         )
-        build.succeed("cmp /tmp/shared/build/snapshot.id /tmp/shared/snap/snapshot.id")  # built on that snapshot
+        build.succeed("cmp /tmp/shared/build/build.snapshot-id /tmp/shared/snap/snapshot.id")  # built on that snapshot
         build.succeed("test -s /tmp/shared/build/media_store/local_content/se/ed/file")  # the seed
         build.succeed("test \"$(find /tmp/shared/build/media_store -type f | wc -l)\" -ge 2")  # and the upload
 
@@ -415,6 +422,10 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("matrix-move rollback 2>/tmp/move.log")
         print(laptop.succeed("cat /tmp/move.log"))
         laptop.succeed("test ! -e /var/lib/matrix-move/applied -a ! -e /var/lib/matrix-move/restoring -a ! -e /var/lib/matrix-move/frozen")
+        # Restored once, the snapshot is used up: no second rollback to it.
+        laptop.succeed("test ! -e /var/lib/matrix-move/snapshot.dump -a ! -e /var/lib/matrix-move/snapshot.id")
+        laptop.succeed("ls /var/lib/matrix-move | grep -q '^snapshot.dump.retired-'")
+        laptop.fail("matrix-move rollback")
         laptop_up()
         tok_i = token("indegrowl")
         rooms = joined(tok_i)
@@ -590,7 +601,7 @@ pkgs.testers.runNixOSTest {
         assert rc == 0, "matrix-build-dump failed"
         build.succeed(
             "rm -rf /tmp/shared/build && mkdir -p /tmp/shared/build",
-            "cp /work/build.dump /work/snapshot.id /tmp/shared/build/ && cp -r /work/media_store /tmp/shared/build/",
+            "cp /work/build.dump /work/build.snapshot-id /tmp/shared/build/ && cp -r /work/media_store /tmp/shared/build/",
         )
         laptop.succeed("find /var/lib/matrix-synapse/media_store -type f | sort > /tmp/media-before")
         rc, out = capture(laptop, "matrix-move apply /tmp/shared/build")

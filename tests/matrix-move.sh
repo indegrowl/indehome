@@ -43,8 +43,9 @@ setup() {
     MATRIX_MOVE_MEDIA=$T/synapse/media_store MATRIX_MOVE_KEY=$T/synapse/homeserver.signing.key
   : > "$LOG"
 }
-# snapshot, and the build carries its ID (as the desktop's dump does, from the work folder)
-snap() { bash "$SCRIPT" snapshot >/dev/null 2>&1 && cp "$T/move/snapshot.id" "$T/build/snapshot.id"; }
+# snapshot, and a build of it: build.snapshot-id is the ID of the snapshot the build VM restored
+# (matrix-build-dump writes it next to build.dump)
+snap() { bash "$SCRIPT" snapshot >/dev/null 2>&1 && cp "$T/move/snapshot.id" "$T/build/build.snapshot-id"; }
 # line N of the first log line matching a fixed string (0 if absent)
 at() { grep -nF -- "$1" "$LOG" | head -n1 | cut -d: -f1 | grep . || echo 0; }
 
@@ -71,8 +72,22 @@ out=$(FAIL_DUMP=1 bash "$SCRIPT" snapshot 2>&1); rc=$?
 check failed_snapshot_says_thaw '[ $rc -ne 0 ] && [ -e "$T/move/frozen" ] && [ ! -e "$T/move/snapshot.id" ] \
   && grep -qF "Synapse stays stopped" <<<"$out" && grep -qF "matrix-move thaw" <<<"$out"'
 snap  # a good snapshot first: a failed one after it must not leave its ID
+echo LEFTOVER > "$T/move/snapshot.dump.new"
 FAIL_DUMP=1 bash "$SCRIPT" snapshot >/dev/null 2>&1
 check failed_snapshot_drops_the_old_id '[ ! -e "$T/move/snapshot.id" ]'
+check failed_snapshot_leaves_no_partial_dump '[ ! -e "$T/move/snapshot.dump.new" ]'
+# The scenario: a failed re-snapshot left the freeze and an older snapshot.dump without its ID.
+# rollback must not restore that dump (it predates whatever happened since).
+: > "$LOG"
+out=$(bash "$SCRIPT" rollback 2>&1); rc=$?
+check rollback_refuses_after_failed_resnapshot '[ $rc -ne 0 ] && grep -q "snapshot.id" <<<"$out" \
+  && ! grep -qE "^(dropdb|pg_restore|systemctl stop)" $LOG'
+# A leftover partial dump never ends up in a snapshot.
+setup leftover
+mkdir -p "$T/move"; echo LEFTOVER > "$T/move/snapshot.dump.new"
+snap
+check snapshot_ignores_a_leftover_partial_dump '[ "$(cat "$T/move/snapshot.dump")" = DATABASE-CONTENT-SECRET ] \
+  && [ ! -e "$T/move/snapshot.dump.new" ] && ! grep -q "^pv .*snapshot.dump.new" $LOG'
 
 # apply only the build of the current, frozen snapshot.
 setup nofreeze
@@ -80,11 +95,13 @@ snap; rm "$T/move/frozen"; : > "$LOG"
 out=$(bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
 check apply_requires_the_freeze '[ $rc -ne 0 ] && grep -q frozen <<<"$out" && ! grep -q dropdb $LOG && [ ! -e "$T/move/applied" ]'
 setup otherid
-snap; echo 0000 > "$T/build/snapshot.id"; : > "$LOG"
+snap; echo 0000 > "$T/build/build.snapshot-id"; : > "$LOG"
 out=$(bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
-check apply_refuses_another_snapshots_build '[ $rc -ne 0 ] && grep -q "snapshot.id" <<<"$out" && ! grep -q dropdb $LOG \
+check apply_refuses_another_snapshots_build '[ $rc -ne 0 ] && grep -q "build.snapshot-id" <<<"$out" && ! grep -q dropdb $LOG \
   && [ ! -e "$T/move/applied" ] && [ -e "$T/move/frozen" ]'
-rm "$T/build/snapshot.id"
+rm "$T/build/build.snapshot-id"
+# (the work folder's input snapshot.id is not the build's binding)
+cp "$T/move/snapshot.id" "$T/build/snapshot.id"
 out=$(bash "$SCRIPT" apply "$T/build" 2>&1); rc=$?
 check apply_refuses_a_build_without_id '[ $rc -ne 0 ] && ! grep -q dropdb $LOG && [ ! -e "$T/move/applied" ]'
 
@@ -161,6 +178,43 @@ check rollback_restores_snapshot '[ $rc -eq 0 ] && [ $(at "systemctl stop matrix
 check rollback_never_prints_database '! grep -q DATABASE-CONTENT <<<"$out"'
 check rollback_clears_synapse_guard 'grep -qx "restoring-seen-by dropdb" $LOG && [ ! -e "$T/move/restoring" ]'
 check rollback_ends_the_freeze '[ ! -e "$T/move/frozen" ] && ! grep -qx "frozen-seen-by systemctl-start" $LOG'
+# Synapse runs on the restored snapshot from here: it is used up, never to be restored again.
+check rollback_retires_the_snapshot '[ ! -e "$T/move/snapshot.dump" ] && [ ! -e "$T/move/snapshot.id" ] \
+  && ls "$T/move" | grep -qxE "snapshot\.dump\.retired-[0-9]{8}T[0-9]{6}Z"'
+: > "$LOG"
+out=$(bash "$SCRIPT" rollback 2>&1); rc=$?
+check no_second_rollback '[ $rc -ne 0 ] && ! grep -qE "^(dropdb|pg_restore|systemctl stop)" $LOG'
+# rollback checks the dump against its ID (with progress) before dropping anything.
+setup rollbackcheck
+snap; echo CHANGED > "$T/move/snapshot.dump"; : > "$LOG"
+out=$(bash "$SCRIPT" rollback 2>&1); rc=$?
+check rollback_refuses_a_dump_not_matching_its_id '[ $rc -ne 0 ] && grep -q "snapshot.id" <<<"$out" \
+  && ! grep -qE "^(dropdb|pg_restore|systemctl stop)" $LOG && [ -e "$T/move/frozen" ]'
+setup rollbackhash
+snap; : > "$LOG"; size=$(stat -c %s "$T/move/snapshot.dump")
+bash "$SCRIPT" rollback >/dev/null 2>&1
+check rollback_hashes_with_progress '[ "$(grep -cE "^pv .*-s $size .*/move/snapshot.dump\$" $LOG)" -eq 2 ] \
+  && [ $(at "pv") -lt $(at "dropdb") ]'
+
+# done: the owner checked the moved chat; the snapshot is retired and the move is over.
+setup done
+snap; bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1; : > "$LOG"
+out=$(bash "$SCRIPT" done 2>&1); rc=$?
+check done_ends_the_move '[ $rc -eq 0 ] && [ ! -e "$T/move/applied" ] && [ ! -e "$T/move/snapshot.dump" ] \
+  && [ ! -e "$T/move/snapshot.id" ] && ls "$T/move" | grep -qxE "snapshot\.dump\.retired-[0-9]{8}T[0-9]{6}Z" \
+  && ! grep -qE "^(dropdb|pg_restore|systemctl)" $LOG'
+out=$(bash "$SCRIPT" rollback 2>&1); rc1=$?
+bash "$SCRIPT" snapshot >/dev/null 2>&1; rc2=$?
+check after_done_no_rollback_but_snapshot '[ $rc1 -ne 0 ] && [ $rc2 -eq 0 ] && [ -s "$T/move/snapshot.id" ]'
+setup donerefuses
+out=$(bash "$SCRIPT" done 2>&1); rc1=$?   # nothing applied
+snap; out=$(bash "$SCRIPT" done 2>&1); rc2=$?   # frozen, nothing applied
+bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1; : > "$T/move/restoring"
+out=$(bash "$SCRIPT" done 2>&1); rc3=$?   # a restore did not complete
+rm "$T/move/restoring"; : > "$T/move/frozen"
+out=$(bash "$SCRIPT" done 2>&1); rc4=$?   # frozen
+check done_refuses_unless_only_applied '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && [ $rc4 -ne 0 ] \
+  && [ -e "$T/move/applied" ] && [ -s "$T/move/snapshot.dump" ]'
 
 # thaw: the way out of a freeze without a restore (the build was abandoned).
 setup thaw
@@ -194,10 +248,12 @@ check thaw_refuses_while_applied '[ $rc -ne 0 ] && [ -e "$T/move/frozen" ] && gr
 setup eta
 snap
 bash "$SCRIPT" apply "$T/build" >/dev/null 2>&1
+snapsize=$(stat -c %s $T/move/snapshot.dump)
 bash "$SCRIPT" rollback >/dev/null 2>&1
 restores=$(grep -c '^pg_restore-stdin' $LOG)
-pvs=$(grep -cE "^pv .*-s ($(stat -c %s $T/build/build.dump) $T/build/build.dump|$(stat -c %s $T/move/snapshot.dump) $T/move/snapshot.dump)\$" $LOG)
-check shows_eta '[ "$restores" -eq 2 ] && [ "$pvs" -eq 2 ] && grep -qE "^pv .*-s 4242( |\$)" $LOG \
+# (the snapshot's pv runs twice: its hash check, then the restore)
+pvs=$(grep -cE "^pv .*-s ($(stat -c %s $T/build/build.dump) $T/build/build.dump|$snapsize $T/move/snapshot.dump)\$" $LOG)
+check shows_eta '[ "$restores" -eq 2 ] && [ "$pvs" -eq 3 ] && grep -qE "^pv .*-s 4242( |\$)" $LOG \
   && grep -q "^psql .*pg_table_size" $LOG && grep -q "^pg_dump -Fc -Z0 matrix-synapse\$" $LOG \
   && grep "^rsync" $LOG | grep -- "--info=progress2" | grep -q -- "--no-inc-recursive"'
 
@@ -205,6 +261,7 @@ setup usage
 bash "$SCRIPT" >/dev/null 2>&1; rc1=$?
 bash "$SCRIPT" bogus >/dev/null 2>&1; rc2=$?
 bash "$SCRIPT" thaw extra >/dev/null 2>&1; rc3=$?
-check bad_usage_fails '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && [ ! -s $LOG ]'
+bash "$SCRIPT" done extra >/dev/null 2>&1; rc4=$?
+check bad_usage_fails '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && [ $rc4 -ne 0 ] && [ ! -s $LOG ]'
 
 echo "$fails failed"; [ $fails -eq 0 ]
