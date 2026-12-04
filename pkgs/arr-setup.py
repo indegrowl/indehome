@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Make an *arr app (Prowlarr now, Radarr etc. later) match a declaration, through its v1 REST API.
+"""Make an *arr app (Prowlarr, Radarr, Sonarr) match a declaration, through its REST API.
 
 Why: the apps keep their settings in a database that Nix cannot template. This runs as a
 oneshot after every app start, so what the Nix config declares (login, tags, proxies,
 indexers) is re-applied each time and drift in declared things is corrected. Things not
 declared are left alone: nothing is ever deleted.
 
-Usage: arr-setup.py <declaration.json>   (top level keyed by app: {"prowlarr": {...}})
+Usage: arr-setup.py <declaration.json>   (top level keyed by app: {"prowlarr": {...}, "radarr": {...}})
 Env:   ARR_SETUP_STATE  state file (default /var/lib/arr-setup/state.json), mode 600
        ARR_SETUP_WAIT   seconds to wait for the API to answer (default 120)
 Output: "changed: <what>" per change, "unchanged" when nothing changed. A proxy or indexer that
@@ -16,9 +16,10 @@ status is then non-zero.
 Secrets are read from files and never printed: every secret read in the run is replaced by ***
 in error messages (Prowlarr's validation errors can echo a submitted value). Prowlarr masks
 them on GET, so they cannot be compared with the server; their sha256 is kept in the state file
-and compared there. When anything about an indexer changes, all its secrets are sent again
+and compared there. When anything about an indexer (download client, application) changes, all its secrets are sent again
 (Prowlarr needs the full payload). The login is written on every run and not reported as a change.
 """
+import functools
 import hashlib
 import json
 import os
@@ -81,13 +82,14 @@ class State:
 
 
 class Api:
-    def __init__(self, url, key):
+    def __init__(self, url, key, base="/api/v1"):
         self.url = url.rstrip("/")
         self.key = key
+        self.base = base  # Radarr and Sonarr: /api/v3, from the declaration; Prowlarr: /api/v1
 
     def call(self, method, path, body=None):
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.url + path, data=data, method=method, headers={
+        req = urllib.request.Request(self.url + self.base + path, data=data, method=method, headers={
             "X-Api-Key": self.key, "Content-Type": "application/json", "Accept": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -101,14 +103,14 @@ class Api:
                                 for v in json.loads(raw))
             except (ValueError, TypeError, AttributeError):
                 msg = raw
-            raise Fail("%s %s -> HTTP %d: %s" % (method, path.split("?")[0], e.code, redact(msg)[:300]))
+            raise Fail("%s %s -> HTTP %d: %s" % (method, (self.base + path).split("?")[0], e.code, redact(msg)[:300]))
         return json.loads(raw) if raw else None
 
     def wait(self, seconds, name):
         deadline = time.monotonic() + seconds
         while True:
             try:
-                self.call("GET", "/api/v1/system/status")
+                self.call("GET", "/system/status")
                 return
             except (Fail, OSError, ValueError):
                 if time.monotonic() >= deadline:
@@ -145,23 +147,27 @@ def set_fields(item, values, what):
 ERRORS = (Fail, OSError, KeyError, ValueError)
 
 
+def write_login(api, login):
+    """Always written, not reported (the password is masked on GET, so drift is invisible)."""
+    if not login:
+        return
+    host = api.call("GET", "/config/host")
+    password = read_secret(login["passwordFile"])
+    host.update(authenticationMethod="forms", authenticationRequired="enabled",
+                username=login["username"], password=password, passwordConfirmation=password)
+    api.call("PUT", "/config/host/%s" % host["id"], host)
+
+
 def setup_prowlarr(decl, state, report, failed):
     api = Api(decl["url"], read_secret(decl["apiKeyFile"]))
     api.wait(int(os.environ.get("ARR_SETUP_WAIT", "120")), "Prowlarr")
 
-    # Login: always written, not reported (the password is masked on GET, so drift is invisible).
-    login = decl.get("login")
-    if login:
-        host = api.call("GET", "/api/v1/config/host")
-        password = read_secret(login["passwordFile"])
-        host.update(authenticationMethod="forms", authenticationRequired="enabled",
-                    username=login["username"], password=password, passwordConfirmation=password)
-        api.call("PUT", "/api/v1/config/host/%s" % host["id"], host)
+    write_login(api, decl.get("login"))
 
-    tags = {t["label"]: t["id"] for t in api.call("GET", "/api/v1/tag")}
+    tags = {t["label"]: t["id"] for t in api.call("GET", "/tag")}
     for label in decl.get("tags", []):
         if label not in tags:
-            tags[label] = api.call("POST", "/api/v1/tag", {"label": label})["id"]
+            tags[label] = api.call("POST", "/tag", {"label": label})["id"]
             report("tag %s" % label)
 
     def tag_ids(labels):
@@ -177,35 +183,45 @@ def setup_prowlarr(decl, state, report, failed):
         except ERRORS as e:
             failed(what, e)
 
-    indexers = decl.get("indexers", [])
-    if not indexers:
-        return
-    current = {i["name"]: i for i in api.call("GET", "/api/v1/indexer")}
-    schemas = []  # fetched once, when the first indexer is created
-    for d in indexers:
-        what = "indexer " + d["name"]
-        try:
-            setup_indexer(api, d, what, current, schemas, tag_ids, state, report)
-        except ERRORS as e:
-            failed(what, e)
+    # What each kind of provider is enabled by (the key) and its value while it is created.
+    kinds = [("indexer", "indexers", "enable", False), ("application", "applications", "syncLevel", "disabled")]
+    for kind, key, enable_field, off in kinds:
+        declared = decl.get(key, [])
+        if not declared:
+            continue
+        path = "/" + ("applications" if kind == "application" else kind)
+        current = {i["name"]: i for i in api.call("GET", path)}
+        schemas = []  # fetched once, when the first one is created
+        for d in declared:
+            what = "%s %s" % (kind, d["name"])
+            try:
+                if kind == "indexer":
+                    top = {"enable": d["enable"], "priority": d["priority"], "appProfileId": d["appProfileId"],
+                           "redirect": d["redirect"], "tags": tag_ids(d.get("tags", []))}
+                else:
+                    top = {"syncLevel": d["syncLevel"], "tags": tag_ids(d.get("tags", []))}
+                ensure_provider(api, path, d, what, current, schemas, state, report,
+                                "prowlarr/" + kind, top, enable_field, off)
+            except ERRORS as e:
+                failed(what, e)
 
 
 def setup_proxy(api, p, what, tag_ids, report):
     wanted_tags = tag_ids(p.get("tags", []))
-    existing = {i["name"]: i for i in api.call("GET", "/api/v1/indexerproxy")}.get(p["name"])
+    existing = {i["name"]: i for i in api.call("GET", "/indexerproxy")}.get(p["name"])
     if existing is None:
-        schema = [s for s in api.call("GET", "/api/v1/indexerproxy/schema")
+        schema = [s for s in api.call("GET", "/indexerproxy/schema")
                   if s["implementation"] == p["implementation"]]
         if not schema:
             raise Fail("no indexer proxy schema for %s" % p["implementation"])
         # Created untagged, then tagged by an update: see create_untested.
         item = dict(schema[0], name=p["name"], tags=[])
         set_fields(item, p.get("fields", {}), what)
-        item = api.call("POST", "/api/v1/indexerproxy?forceSave=true", item)
+        item = api.call("POST", "/indexerproxy?forceSave=true", item)
         if wanted_tags:
             set_fields(item, p.get("fields", {}), what)
             item["tags"] = wanted_tags
-            api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % item["id"], item)
+            api.call("PUT", "/indexerproxy/%s?forceSave=true" % item["id"], item)
         report("%s (created)" % what)
         return
     changed = set_fields(existing, p.get("fields", {}), what)
@@ -213,40 +229,43 @@ def setup_proxy(api, p, what, tag_ids, report):
         existing["tags"] = wanted_tags
         changed = True
     if changed:
-        api.call("PUT", "/api/v1/indexerproxy/%s?forceSave=true" % existing["id"], existing)
+        api.call("PUT", "/indexerproxy/%s?forceSave=true" % existing["id"], existing)
         report("%s (updated)" % what)
 
 
-def setup_indexer(api, d, what, current, schemas, tag_ids, state, report):
+def ensure_provider(api, path, d, what, current, schemas, state, report, key_prefix, top, enable_field, off):
+    """Make one provider (an indexer, application or download client) match its declaration d.
+
+    top: the declared top-level values, enable_field among them (indexers: enable, applications:
+    syncLevel, download clients: enable); off is that field's value while created (see
+    create_untested). Secret fields come from files and are compared by hash in the state."""
     name = d["name"]
     secrets = {f: read_secret(path) for f, path in d.get("secretFields", {}).items()}
     hashes = {f: sha256(v) for f, v in secrets.items()}
-    keys = {f: "prowlarr/indexer/%s/%s" % (name, f) for f in secrets}
-    top = {"enable": d["enable"], "priority": d["priority"], "appProfileId": d["appProfileId"],
-           "redirect": d["redirect"], "tags": tag_ids(d.get("tags", []))}
+    keys = {f: "%s/%s/%s" % (key_prefix, name, f) for f in secrets}
     item = current.get(name)
     if item is None:
         if not schemas:
-            schemas.extend(api.call("GET", "/api/v1/indexer/schema"))
+            schemas.extend(api.call("GET", path + "/schema"))
         match = [s for s in schemas if s["implementation"] == d["implementation"]
                  and (not d.get("definitionFile") or s.get("definitionName") == d["definitionFile"])]
         if not match:
-            raise Fail("no indexer schema for %s %s" % (d["implementation"], d.get("definitionFile") or ""))
-        # Created disabled, then enabled by an update: see create_untested.
-        item = dict(match[0], name=name, **dict(top, enable=False))
+            raise Fail("no schema for %s %s" % (d["implementation"], d.get("definitionFile") or ""))
+        # Created off, then switched on by an update: see create_untested.
+        item = dict(match[0], name=name, **dict(top, **{enable_field: off}))
         set_fields(item, d.get("fields", {}), what)
         set_fields(item, secrets, what)
-        item = api.call("POST", "/api/v1/indexer?forceSave=true", item)
-        if d["enable"]:
+        item = api.call("POST", path + "?forceSave=true", item)
+        if top[enable_field] != off:
             item.update(top)
             set_fields(item, d.get("fields", {}), what)
             set_fields(item, secrets, what)  # the create's answer has them masked
-            api.call("PUT", "/api/v1/indexer/%s?forceSave=true" % item["id"], item)
+            api.call("PUT", path + "/%s?forceSave=true" % item["id"], item)
         report("%s (created)" % what)
     else:
         changed = set_fields(item, d.get("fields", {}), what)
         for k, v in top.items():
-            v_now = sorted(item.get("tags", [])) if k == "tags" else item.get(k)
+            v_now = sorted(item.get(k, [])) if k == "tags" else item.get(k)
             if v_now != v:
                 item[k] = v
                 changed = True
@@ -255,7 +274,7 @@ def setup_indexer(api, d, what, current, schemas, tag_ids, state, report):
         if not changed:
             return
         set_fields(item, secrets, what)
-        api.call("PUT", "/api/v1/indexer/%s?forceSave=true" % item["id"], item)
+        api.call("PUT", path + "/%s?forceSave=true" % item["id"], item)
         report("%s (updated)" % what)
     # Only after a successful write: a failed one is retried (secrets resent) next run.
     for f in secrets:
@@ -263,7 +282,59 @@ def setup_indexer(api, d, what, current, schemas, tag_ids, state, report):
     state.save()
 
 
-APPS = {"prowlarr": setup_prowlarr}
+def setup_servarr(app, decl, state, report, failed):
+    """Radarr or Sonarr: login, download clients, root folders, media management, naming.
+    Changes and failures are named "<app> <what>"; state keys are <app>/downloadclient/<name>/<field>."""
+    outer_report, outer_failed = report, failed
+    report = lambda what: outer_report("%s %s" % (app, what))
+    failed = lambda what, e: outer_failed("%s %s" % (app, what), e)
+    api = Api(decl["url"], read_secret(decl["apiKeyFile"]), decl["apiBase"])
+    api.wait(int(os.environ.get("ARR_SETUP_WAIT", "120")), app.capitalize())
+    write_login(api, decl.get("login"))
+
+    current = {c["name"]: c for c in api.call("GET", "/downloadclient")}
+    schemas = []
+    for d in decl.get("downloadClients", []):
+        what = "downloadclient " + d["name"]
+        top = {"enable": d["enable"], "priority": d["priority"],
+               "removeCompletedDownloads": d["removeCompletedDownloads"],
+               "removeFailedDownloads": d["removeFailedDownloads"]}
+        try:
+            ensure_provider(api, "/downloadclient", d, what, current, schemas, state, report,
+                            app + "/downloadclient", top, "enable", False)
+        except ERRORS as e:
+            failed(what, e)
+
+    try:
+        have = {r["path"] for r in api.call("GET", "/rootfolder")}
+        for folder in decl.get("rootFolders", []):
+            if folder not in have:
+                api.call("POST", "/rootfolder", {"path": folder})
+                report("rootfolder %s (created)" % folder)
+    except ERRORS as e:
+        failed("rootfolders", e)
+
+    # The two config singletons: a PUT only when a declared key differs.
+    for kind in ("mediamanagement", "naming"):
+        wanted = decl.get({"mediamanagement": "mediaManagement", "naming": "naming"}[kind], {})
+        if not wanted:
+            continue
+        what = "config " + kind
+        try:
+            cfg = api.call("GET", "/config/" + kind)
+            unknown = [k for k in wanted if k not in cfg]
+            if unknown:
+                raise Fail("%s has no setting '%s'" % (what, unknown[0]))
+            if any(cfg[k] != v for k, v in wanted.items()):
+                cfg.update(wanted)
+                api.call("PUT", "/config/%s/%s" % (kind, cfg["id"]), cfg)
+                report("%s (updated)" % what)
+        except ERRORS as e:
+            failed(what, e)
+
+
+APPS = {"prowlarr": setup_prowlarr, "radarr": functools.partial(setup_servarr, "radarr"),
+        "sonarr": functools.partial(setup_servarr, "sonarr")}
 
 
 def main(argv):

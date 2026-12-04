@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for pkgs/arr-setup.py against a fake Prowlarr (http.server in a thread).
+"""Tests for pkgs/arr-setup.py against a fake Prowlarr and a fake Radarr/Sonarr (http.server in threads).
 
 Run: python3 tests/arr-setup-test.py [path-to-script]
 
@@ -10,6 +10,12 @@ As real Prowlarr 3.0, a create runs the connection test whenever the item is ena
 (an indexer with enable true, a proxy with any tag), forceSave or not, and the fake
 fails that test (as an offline VM, or a FlareSolverr still starting, does); an update
 with forceSave is not tested. A create sets `added`, and an update keeps what is sent.
+Prowlarr applications behave the same (tested at create unless syncLevel is "disabled").
+
+The fake Radarr/Sonarr (ServarrFake) is built from the answers recorded from the real
+binaries in tests/arr-api/*.json: config/host, mediamanagement and naming singletons, the
+QBittorrent download client schema, root folders. As the real ones it masks password and
+apiKey fields (not username), and requires forceSave on download client writes.
 """
 import copy
 import json
@@ -26,6 +32,14 @@ SCRIPT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else
 KEY = "test-api-key"
 MASK = "********"
 SECRETS = ["s3cret-user", "s3cret-pass", "s3cret-login", "n3w-pass"]
+
+
+API_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arr-api")
+
+
+def recorded(name):
+    with open(os.path.join(API_DIR, name + ".json")) as f:
+        return json.load(f)
 
 
 def field(name, value):
@@ -46,6 +60,8 @@ SCHEMA_INDEXERS = [
      "enable": False, "priority": 25, "appProfileId": 0, "tags": [], "redirect": False,
      "fields": [field("definitionFile", "other")]},
 ]
+SCHEMA_APPLICATIONS = [recorded("radarr-7")["prowlarrApplicationSchema"],
+                       recorded("sonarr-5")["prowlarrApplicationSchema"]]
 SCHEMA_PROXIES = [
     {"name": "", "implementation": "FlareSolverr", "configContract": "FlareSolverrSettings",
      "tags": [], "fields": [field("host", ""), field("requestTimeout", 60)]},
@@ -59,6 +75,7 @@ class Fake:
         self.tags = []
         self.proxies = []
         self.indexers = []
+        self.applications = []
         self.host = {"id": 1, "authenticationMethod": "none", "authenticationRequired": "enabled",
                      "username": "", "password": "", "passwordConfirmation": "", "port": 9696}
         self.fail = 0        # answer 503 this many more times
@@ -74,7 +91,7 @@ class Fake:
     def masked(item):
         item = copy.deepcopy(item)
         for f in item.get("fields", []):
-            if f["name"] in ("username", "password"):
+            if f["name"] in ("username", "password", "apiKey"):
                 f["value"] = MASK
         return item
 
@@ -139,9 +156,10 @@ class Fake:
                         t = {"id": fake.new_id(), "label": body["label"]}
                         fake.tags.append(t)
                         return self.reply(201, t)
-                if kind in ("indexer", "indexerproxy"):
-                    store = fake.indexers if kind == "indexer" else fake.proxies
-                    schema = SCHEMA_INDEXERS if kind == "indexer" else SCHEMA_PROXIES
+                if kind in ("indexer", "indexerproxy", "applications"):
+                    store, schema = {"indexer": (fake.indexers, SCHEMA_INDEXERS),
+                                     "indexerproxy": (fake.proxies, SCHEMA_PROXIES),
+                                     "applications": (fake.applications, SCHEMA_APPLICATIONS)}[kind]
                     if method in ("POST", "PUT") and "forceSave=true" not in query:
                         return self.reply(400, {"message": "forceSave missing"})
                     if method == "GET" and rest == "schema":
@@ -149,7 +167,9 @@ class Fake:
                     if method == "GET" and rest is None:
                         return self.reply(200, [fake.masked(i) for i in store])
                     if method == "POST" and rest is None:
-                        if body.get("enable") if kind == "indexer" else body.get("tags"):
+                        tested = {"indexer": body.get("enable"), "indexerproxy": body.get("tags"),
+                                  "applications": body.get("syncLevel") != "disabled"}[kind]
+                        if tested:
                             return self.reply(400, [{"propertyName": "", "errorMessage": "Unable to connect"}])
                         item = dict(body, id=fake.new_id(), added="2026-12-04T00:00:00Z")
                         store.append(item)
@@ -243,7 +263,7 @@ class ArrSetupTest(unittest.TestCase):
 
     @staticmethod
     def fields(item):
-        return {f["name"]: f["value"] for f in item["fields"]}
+        return {f["name"]: f.get("value") for f in item["fields"]}
 
     def test_creates_everything_from_empty(self):
         r = self.run_ok()
@@ -408,6 +428,46 @@ class ArrSetupTest(unittest.TestCase):
         for s in SECRETS:
             self.assertNotIn(s, self.output)
 
+    def application_decl(self, name="Radarr", port=7878):
+        self.write("radarr_key", "radarr-app-key\n")
+        return {"name": name, "implementation": name, "syncLevel": "fullSync",
+                "fields": {"prowlarrUrl": "http://192.168.15.1:9696",
+                           "baseUrl": "http://192.168.15.5:%d" % port},
+                "secretFields": {"apiKey": self.p("radarr_key")}, "tags": []}
+
+    def test_application_created(self):
+        self.decl["prowlarr"]["applications"] = [self.application_decl()]
+        r = self.run_ok()
+        [a] = self.fake.applications
+        self.assertEqual((a["name"], a["implementation"], a["syncLevel"]), ("Radarr", "Radarr", "fullSync"))
+        f = self.fields(a)
+        self.assertEqual(f["prowlarrUrl"], "http://192.168.15.1:9696")
+        self.assertEqual(f["baseUrl"], "http://192.168.15.5:7878")
+        self.assertEqual(f["apiKey"], "radarr-app-key")
+        self.assertIn("changed: application Radarr (created)", r.stdout)
+        start = len(self.fake.requests)
+        self.assertIn("unchanged", self.run_ok().stdout)
+        self.assertEqual(self.writes(start), [("PUT", "/api/v1/config/host/1")])
+
+    def test_application_created_when_app_down(self):
+        # The fake fails the create-time connection test of anything enabled, as Prowlarr does when
+        # Radarr is not up yet: the create must go in disabled, then be enabled by a forceSave update.
+        self.decl["prowlarr"]["applications"] = [self.application_decl()]
+        r = self.run_ok()
+        creates = [b for m, p, b in self.fake.requests if m == "POST" and "/applications" in p]
+        self.assertEqual([c["syncLevel"] for c in creates], ["disabled"])
+        [a] = self.fake.applications
+        self.assertEqual(a["syncLevel"], "fullSync")
+        self.assertEqual(self.fields(a)["apiKey"], "radarr-app-key")  # re-sent by the update
+        self.assertNotIn("radarr-app-key", r.stdout + r.stderr)
+
+    def test_application_key_change_resent(self):
+        self.decl["prowlarr"]["applications"] = [self.application_decl()]
+        self.run_ok()
+        self.write("radarr_key", "radarr-app-key-2\n")
+        self.run_ok()
+        self.assertEqual(self.fields(self.fake.applications[0])["apiKey"], "radarr-app-key-2")
+
     def test_state_file_private_and_hashed(self):
         self.run_ok()
         path = self.p("state.json")
@@ -417,6 +477,300 @@ class ArrSetupTest(unittest.TestCase):
         for s in SECRETS:
             self.assertNotIn(s, text)
         self.assertIn("prowlarr/indexer/RuTracker/password", text)
+
+
+APP_KEY = "radarr-key-0123456789abcdef"  # the *arr app's own API key (the apiKeyFile of its declaration)
+QBT_PASS = "qbt-s3cret-pass"
+LOGIN_PASS = "arr-login-s3cret"
+NEW_QBT_PASS = "qbt-n3w-pass"
+
+
+class ServarrFake:
+    """A fake Radarr/Sonarr serving `base`, built from a recording (see the module docstring)."""
+
+    def __init__(self, rec, base=None, key=APP_KEY):
+        self.rec = rec
+        self.base = base or rec["apiBase"]
+        self.key = key
+        self.lock = threading.Lock()
+        self.requests = []
+        self.host = dict(copy.deepcopy(rec["host"]), id=1)
+        self.settings = {"mediamanagement": dict(copy.deepcopy(rec["mediamanagement"]), id=1),
+                         "naming": dict(copy.deepcopy(rec["naming"]), id=1)}
+        self.clients = []
+        self.roots = []
+        self.next_id = 10
+
+    @staticmethod
+    def masked(item):
+        item = copy.deepcopy(item)
+        for f in item.get("fields", []):
+            if f["name"] in ("password", "apiKey") and f.get("value"):
+                f["value"] = MASK
+        return item
+
+    def handler(self):
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, obj=None):
+                data = json.dumps(obj if obj is not None else {}).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def handle_any(self, method):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                body = json.loads(raw) if raw else None
+                path, _, query = self.path.partition("?")
+                with fake.lock:
+                    fake.requests.append((method, self.path, body))
+                    if self.headers.get("X-Api-Key") != fake.key:
+                        return self.reply(401, {"message": "bad key"})
+                    if not path.startswith(fake.base + "/"):
+                        return self.reply(404, {"message": "wrong base %s" % path})
+                    self.route(method, path[len(fake.base) + 1:], query, body)
+
+            def route(self, method, path, query, body):
+                p = path.split("/")
+                if path == "system/status" and method == "GET":
+                    return self.reply(200, {"version": fake.rec["version"]})
+                if p[0] == "config" and len(p) >= 2:
+                    obj = fake.host if p[1] == "host" else fake.settings.get(p[1])
+                    if obj is not None and method == "GET" and len(p) == 2:
+                        return self.reply(200, dict(obj, password=MASK) if p[1] == "host" else obj)
+                    if obj is not None and method == "PUT" and len(p) == 3:
+                        obj.clear()
+                        obj.update(body)
+                        return self.reply(202, obj)
+                if path == "downloadclient/schema" and method == "GET":
+                    return self.reply(200, [fake.rec["downloadClientSchema"]])
+                if p[0] == "downloadclient":
+                    if method in ("POST", "PUT") and "forceSave=true" not in query:
+                        return self.reply(400, {"message": "forceSave missing"})
+                    if method == "GET" and len(p) == 1:
+                        return self.reply(200, [fake.masked(c) for c in fake.clients])
+                    if method == "POST" and len(p) == 1:
+                        if body.get("enable"):  # the connection test, as the real one: qBittorrent is not there
+                            return self.reply(400, [{"propertyName": "", "errorMessage": "Unable to connect"}])
+                        item = dict(body, id=fake.new_id())
+                        fake.clients.append(item)
+                        return self.reply(201, fake.masked(item))
+                    if method == "PUT" and len(p) == 2:
+                        for i, c in enumerate(fake.clients):
+                            if c["id"] == int(p[1]):
+                                fake.clients[i] = dict(body, id=c["id"])
+                                return self.reply(202, fake.masked(fake.clients[i]))
+                        return self.reply(404)
+                if p[0] == "rootfolder":
+                    if method == "GET":
+                        return self.reply(200, fake.roots)
+                    if method == "POST":
+                        item = {"id": fake.new_id(), "path": body["path"]}
+                        fake.roots.append(item)
+                        return self.reply(201, item)
+                return self.reply(404, {"message": "no route %s %s" % (method, path)})
+
+            def do_GET(self):
+                self.handle_any("GET")
+
+            def do_POST(self):
+                self.handle_any("POST")
+
+            def do_PUT(self):
+                self.handle_any("PUT")
+
+            def do_DELETE(self):
+                self.handle_any("DELETE")
+
+        return H
+
+    def new_id(self):
+        self.next_id += 1
+        return self.next_id
+
+
+class ServarrTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.servers = []
+        self.output = ""
+        self.write("apikey", APP_KEY + "\n")
+        self.write("login_pass", LOGIN_PASS + "\n")
+        self.write("qbt_pass", QBT_PASS + "\n")
+        self.fake = self.start(recorded("radarr-7"))
+        self.decl = {"radarr": self.radarr_decl(self.fake)}
+
+    def start(self, rec, base=None):
+        fake = ServarrFake(rec, base)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), fake.handler())
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.servers.append(server)
+        fake.url = "http://127.0.0.1:%d" % server.server_address[1]
+        return fake
+
+    def tearDown(self):
+        for s in self.servers:
+            s.shutdown()
+            s.server_close()
+        self.tmp.cleanup()
+
+    def p(self, name):
+        return os.path.join(self.dir, name)
+
+    def write(self, name, text):
+        with open(self.p(name), "w") as f:
+            f.write(text)
+
+    def radarr_decl(self, fake):
+        return {
+            "url": fake.url, "apiBase": fake.base, "apiKeyFile": self.p("apikey"),
+            "login": {"username": "admin", "passwordFile": self.p("login_pass")},
+            "downloadClients": [{
+                "name": "qBittorrent", "implementation": "QBittorrent", "enable": True, "priority": 1,
+                "removeCompletedDownloads": True, "removeFailedDownloads": True,
+                "fields": {"host": "192.168.15.1", "port": 8080, "useSsl": False,
+                           "username": "admin", "movieCategory": "movies"},
+                "secretFields": {"password": self.p("qbt_pass")}}],
+            "rootFolders": ["/srv/media/movies"],
+            "mediaManagement": {"copyUsingHardlinks": True, "recycleBin": "", "importExtraFiles": False,
+                                "setPermissionsLinux": False, "minimumFreeSpaceWhenImporting": 10240,
+                                "autoUnmonitorPreviouslyDownloadedMovies": True},
+            "naming": {"renameMovies": True, "movieFolderFormat": "{Movie Title} ({Release Year})"}}
+
+    def run_script(self, wait="10"):
+        path = self.p("decl.json")
+        with open(path, "w") as f:
+            json.dump(self.decl, f)
+        env = dict(os.environ, ARR_SETUP_STATE=self.p("state.json"), ARR_SETUP_WAIT=wait)
+        r = subprocess.run([sys.executable, SCRIPT, path], env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.output += r.stdout + r.stderr
+        return r
+
+    def run_ok(self):
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def writes(self, fake, start=0):
+        return [(m, p) for m, p, _ in fake.requests[start:] if m in ("POST", "PUT", "DELETE")]
+
+    @staticmethod
+    def fields(item):
+        return {f["name"]: f.get("value") for f in item["fields"]}
+
+    def test_servarr_creates_from_empty(self):
+        r = self.run_ok()
+        self.assertIn("changed:", r.stdout)
+        [c] = self.fake.clients
+        self.assertEqual(c["name"], "qBittorrent")
+        self.assertEqual(c["implementation"], "QBittorrent")
+        self.assertEqual((c["enable"], c["priority"]), (True, 1))
+        self.assertTrue(c["removeCompletedDownloads"] and c["removeFailedDownloads"])
+        f = self.fields(c)
+        self.assertEqual({k: f[k] for k in ("host", "port", "useSsl", "username", "movieCategory")},
+                         {"host": "192.168.15.1", "port": 8080, "useSsl": False,
+                          "username": "admin", "movieCategory": "movies"})
+        self.assertEqual(f["password"], QBT_PASS)
+        self.assertEqual([x["path"] for x in self.fake.roots], ["/srv/media/movies"])
+        mm = self.fake.settings["mediamanagement"]
+        for k, v in self.decl["radarr"]["mediaManagement"].items():
+            self.assertEqual(mm[k], v, k)
+        for k, v in self.decl["radarr"]["naming"].items():
+            self.assertEqual(self.fake.settings["naming"][k], v, k)
+        host = self.fake.host
+        self.assertEqual(host["username"], "admin")
+        self.assertEqual(host["authenticationMethod"], "forms")
+        self.assertEqual(host["password"], LOGIN_PASS)
+
+    def test_servarr_second_run_unchanged(self):
+        self.run_ok()
+        start = len(self.fake.requests)
+        r = self.run_ok()
+        self.assertEqual(r.stdout.strip(), "unchanged")
+        self.assertEqual(self.writes(self.fake, start), [("PUT", "/api/v3/config/host/1")])
+
+    def test_download_client_password_change_resent(self):
+        self.run_ok()
+        self.write("qbt_pass", NEW_QBT_PASS + "\n")
+        start = len(self.fake.requests)
+        r = self.run_ok()
+        [c] = self.fake.clients
+        self.assertEqual(self.writes(self.fake, start), [
+            ("PUT", "/api/v3/config/host/1"), ("PUT", "/api/v3/downloadclient/%d?forceSave=true" % c["id"])])
+        self.assertEqual(self.fields(c)["password"], NEW_QBT_PASS)
+        self.assertIn("changed: radarr downloadclient qBittorrent (updated)", r.stdout)
+
+    def test_media_management_drift_corrected(self):
+        self.run_ok()
+        mm = self.fake.settings["mediamanagement"]
+        mm["recycleBin"] = "/x"
+        before = dict(mm)
+        start = len(self.fake.requests)
+        r = self.run_ok()
+        puts = [(p, b) for m, p, b in self.fake.requests[start:]
+                if m == "PUT" and "mediamanagement" in p]
+        self.assertEqual([p for p, _ in puts], ["/api/v3/config/mediamanagement/1"])
+        self.assertEqual(puts[0][1], dict(before, recycleBin=""))
+        self.assertEqual(mm["recycleBin"], "")
+        self.assertIn("changed: radarr config mediamanagement", r.stdout)
+
+    def test_servarr_undeclared_left_alone(self):
+        other = dict(self.fake.rec["downloadClientSchema"], name="Other", id=3, enable=True)
+        self.fake.clients.append(other)
+        self.fake.roots.append({"id": 2, "path": "/old"})
+        self.run_ok()
+        self.run_ok()
+        self.assertNotIn("DELETE", [m for m, _, _ in self.fake.requests])
+        self.assertFalse([r for r in self.fake.requests
+                          if r[0] == "PUT" and (r[1].startswith("/api/v3/downloadclient/3")
+                                                or r[1].startswith("/api/v3/rootfolder"))])
+        self.assertEqual(sorted(c["name"] for c in self.fake.clients), ["Other", "qBittorrent"])
+        self.assertEqual(self.fake.clients[0], other)
+        self.assertEqual(sorted(x["path"] for x in self.fake.roots), ["/old", "/srv/media/movies"])
+
+    def test_sonarr_uses_its_base(self):
+        rec = recorded("sonarr-5")
+        fake = self.start(rec, base="/api/v9")  # not the recorded one: the declaration's apiBase wins
+        d = self.radarr_decl(fake)
+        d["downloadClients"][0]["fields"].pop("movieCategory")
+        d["downloadClients"][0]["fields"]["tvCategory"] = "tv"
+        d["rootFolders"] = ["/srv/media/tv"]
+        d["mediaManagement"] = {"copyUsingHardlinks": True, "autoUnmonitorPreviouslyDownloadedEpisodes": True}
+        d["naming"] = {"renameEpisodes": True, "seasonFolderFormat": "Season {season}"}
+        self.decl = {"sonarr": d}
+        self.run_ok()
+        self.assertTrue(fake.requests)
+        for m, path, _ in fake.requests:
+            self.assertTrue(path.startswith("/api/v9/"), path)
+        self.assertEqual(self.fields(fake.clients[0])["tvCategory"], "tv")
+        self.assertTrue(fake.settings["naming"]["renameEpisodes"])
+        self.assertEqual([x["path"] for x in fake.roots], ["/srv/media/tv"])
+        self.assertIn("unchanged", self.run_ok().stdout)
+
+    def test_no_secret_in_output(self):
+        self.run_ok()
+        self.write("qbt_pass", NEW_QBT_PASS + "\n")
+        self.run_ok()
+        self.decl["radarr"]["downloadClients"][0]["fields"]["nonsuchfield"] = "x"
+        r = self.run_script()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nonsuchfield", r.stderr)
+        for s in (QBT_PASS, NEW_QBT_PASS, APP_KEY, LOGIN_PASS):
+            self.assertNotIn(s, self.output)
+
+    def test_state_keys(self):
+        self.run_ok()
+        with open(self.p("state.json")) as f:
+            self.assertIn("radarr/downloadclient/qBittorrent/password", json.load(f))
 
 
 if __name__ == "__main__":

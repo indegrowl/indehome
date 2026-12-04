@@ -1,0 +1,953 @@
+{
+ "_note": "Recorded from the real Radarr binary (GET <apiBase>/..., trimmed); the unit-test fake is built from this. Sonarr 5 answers /api/v5 for status and schema, but has no /api/v5/config/*, so /api/v3 is the base.",
+ "apiBase": "/api/v3",
+ "downloadClientSchema": {
+  "configContract": "QBittorrentSettings",
+  "enable": false,
+  "fields": [
+   {
+    "advanced": false,
+    "isFloat": false,
+    "label": "Host",
+    "name": "host",
+    "order": 0,
+    "privacy": "normal",
+    "type": "textbox",
+    "value": "localhost"
+   },
+   {
+    "advanced": false,
+    "isFloat": false,
+    "label": "Port",
+    "name": "port",
+    "order": 1,
+    "privacy": "normal",
+    "type": "textbox",
+    "value": 8080
+   },
+   {
+    "advanced": false,
+    "helpText": "Use a secure connection. See Options -> Web UI -> 'Use HTTPS instead of HTTP' in qBittorrent.",
+    "isFloat": false,
+    "label": "Use SSL",
+    "name": "useSsl",
+    "order": 2,
+    "privacy": "normal",
+    "type": "checkbox",
+    "value": false
+   },
+   {
+    "advanced": true,
+    "helpText": "Adds a prefix to the qBittorrent url, such as http://[host]:[port]/[urlBase]/api",
+    "isFloat": false,
+    "label": "URL Base",
+    "name": "urlBase",
+    "order": 3,
+    "privacy": "normal",
+    "type": "textbox"
+   },
+   {
+    "advanced": false,
+    "isFloat": false,
+    "label": "API Key",
+    "name": "apiKey",
+    "order": 4,
+    "privacy": "apiKey",
+    "type": "textbox"
+   },
+   {
+    "advanced": false,
+    "isFloat": false,
+    "label": "Username",
+    "name": "username",
+    "order": 5,
+    "privacy": "userName",
+    "type": "textbox"
+   },
+   {
+    "advanced": false,
+    "isFloat": false,
+    "label": "Password",
+    "name": "password",
+    "order": 6,
+    "privacy": "password",
+    "type": "password"
+   },
+   {
+    "advanced": false,
+    "helpText": "Adding a category specific to Radarr avoids conflicts with unrelated non-Radarr downloads. Using a category is optional, but strongly recommended.",
+    "isFloat": false,
+    "label": "Category",
+    "name": "movieCategory",
+    "order": 7,
+    "privacy": "normal",
+    "type": "textbox",
+    "value": "radarr"
+   },
+   {
+    "advanced": true,
+    "helpText": "Category for Radarr to set after it has imported the download. Radarr will not remove torrents in that category even if seeding finished. Leave blank to keep same category.",
+    "isFloat": false,
+    "label": "Post-Import Category",
+    "name": "movieImportedCategory",
+    "order": 8,
+    "privacy": "normal",
+    "type": "textbox"
+   },
+   {
+    "advanced": false,
+    "helpText": "Priority to use when grabbing movies that aired within the last 21 days",
+    "isFloat": false,
+    "label": "Recent Priority",
+    "name": "recentMoviePriority",
+    "order": 9,
+    "privacy": "normal",
+    "selectOptions": [
+     {
+      "dividerAfter": false,
+      "name": "Last",
+      "order": 0,
+      "value": 0
+     },
+     {
+      "dividerAfter": false,
+      "name": "First",
+      "order": 1,
+      "value": 1
+     }
+    ],
+    "type": "select",
+    "value": 0
+   },
+   {
+    "advanced": false,
+    "helpText": "Priority to use when grabbing movies that aired over 21 days ago",
+    "isFloat": false,
+    "label": "Older Priority",
+    "name": "olderMoviePriority",
+    "order": 10,
+    "privacy": "normal",
+    "selectOptions": [
+     {
+      "dividerAfter": false,
+      "name": "Last",
+      "order": 0,
+      "value": 0
+     },
+     {
+      "dividerAfter": false,
+      "name": "First",
+      "order": 1,
+      "value": 1
+     }
+    ],
+    "type": "select",
+    "value": 0
+   },
+   {
+    "advanced": false,
+    "helpText": "Initial state for torrents added to qBittorrent. Note that Forced Torrents do not abide by seed restrictions",
+    "isFloat": false,
+    "label": "Initial State",
+    "name": "initialState",
+    "order": 11,
+    "privacy": "normal",
+    "selectOptions": [
+     {
+      "dividerAfter": false,
+      "hint": "(0)",
+      "name": "Started",
+      "order": 7,
+      "value": 0
+     },
+     {
+      "dividerAfter": false,
+      "hint": "(1)",
+      "name": "Force Started",
+      "order": 10,
+      "value": 1
+     },
+     {
+      "dividerAfter": false,
+      "hint": "(2)",
+      "name": "Stopped",
+      "order": 13,
+      "value": 2
+     }
+    ],
+    "type": "select",
+    "value": 0
+   },
+   {
+    "advanced": false,
+    "helpText": "Download in sequential order (qBittorrent 4.1.0+)",
+    "isFloat": false,
+    "label": "Sequential Order",
+    "name": "sequentialOrder",
+    "order": 12,
+    "privacy": "normal",
+    "type": "checkbox",
+    "value": false
+   },
+   {
+    "advanced": false,
+    "helpText": "Download first and last pieces first (qBittorrent 4.1.0+)",
+    "isFloat": false,
+    "label": "First and Last First",
+    "name": "firstAndLast",
+    "order": 13,
+    "privacy": "normal",
+    "type": "checkbox",
+    "value": false
+   },
+   {
+    "advanced": false,
+    "helpText": "Whether to use qBittorrent's configured content layout, the original layout from the torrent or always create a subfolder (qBittorrent 4.3.2+)",
+    "isFloat": false,
+    "label": "Content Layout",
+    "name": "contentLayout",
+    "order": 14,
+    "privacy": "normal",
+    "selectOptions": [
+     {
+      "dividerAfter": false,
+      "name": "Default",
+      "order": 0,
+      "value": 0
+     },
+     {
+      "dividerAfter": false,
+      "name": "Original",
+      "order": 1,
+      "value": 1
+     },
+     {
+      "dividerAfter": false,
+      "name": "Subfolder",
+      "order": 2,
+      "value": 2
+     }
+    ],
+    "type": "select",
+    "value": 0
+   }
+  ],
+  "implementation": "QBittorrent",
+  "implementationName": "qBittorrent",
+  "infoLink": "https://wiki.servarr.com/radarr/supported#qbittorrent",
+  "name": "",
+  "presets": [],
+  "priority": 1,
+  "protocol": "torrent",
+  "removeCompletedDownloads": true,
+  "removeFailedDownloads": true,
+  "tags": []
+ },
+ "host": {
+  "allowedHosts": "",
+  "analyticsEnabled": false,
+  "apiKey": "",
+  "applicationUrl": "",
+  "authenticationMethod": "forms",
+  "authenticationRequired": "enabled",
+  "backupFolder": "Backups",
+  "backupInterval": 7,
+  "backupRetention": 28,
+  "bindAddress": "*",
+  "branch": "master",
+  "certificateValidation": "enabled",
+  "consoleLogLevel": "",
+  "enableSsl": false,
+  "id": 1,
+  "instanceName": "Radarr",
+  "launchBrowser": true,
+  "logLevel": "debug",
+  "logSizeLimit": 1,
+  "oidcAuthority": "",
+  "oidcClientId": "",
+  "oidcClientSecret": "",
+  "oidcScopes": "openid profile email",
+  "oidcUserIdentifier": "",
+  "password": "",
+  "passwordConfirmation": "",
+  "port": 0,
+  "proxyBypassFilter": "",
+  "proxyBypassLocalAddresses": true,
+  "proxyEnabled": false,
+  "proxyHostname": "",
+  "proxyPassword": "",
+  "proxyPort": 8080,
+  "proxyType": "http",
+  "proxyUsername": "",
+  "sslCertPassword": "",
+  "sslCertPath": "",
+  "sslKeyPath": "",
+  "sslPort": 9898,
+  "trustCgnatIpAddresses": false,
+  "trustedNetworks": "",
+  "updateAutomatically": false,
+  "updateMechanism": "builtIn",
+  "updateScriptPath": "",
+  "urlBase": "",
+  "username": ""
+ },
+ "mediamanagement": {
+  "autoRenameFolders": false,
+  "autoUnmonitorPreviouslyDownloadedMovies": false,
+  "chmodFolder": "755",
+  "chownGroup": "",
+  "copyUsingHardlinks": true,
+  "createEmptyMovieFolders": false,
+  "deleteEmptyFolders": false,
+  "downloadPropersAndRepacks": "preferAndUpgrade",
+  "enableMediaInfo": true,
+  "extraFileExtensions": "srt",
+  "fileDate": "none",
+  "id": 1,
+  "importExtraFiles": false,
+  "minimumFreeSpaceWhenImporting": 100,
+  "pathsDefaultStatic": false,
+  "recycleBin": "",
+  "recycleBinCleanupDays": 7,
+  "rescanAfterRefresh": "always",
+  "scriptImportPath": "",
+  "setPermissionsLinux": false,
+  "skipFreeSpaceCheckWhenImporting": false,
+  "useScriptImport": false
+ },
+ "naming": {
+  "colonReplacementFormat": "smart",
+  "id": 1,
+  "movieFolderFormat": "{Movie Title} ({Release Year})",
+  "renameMovies": false,
+  "replaceIllegalCharacters": true,
+  "standardMovieFormat": "{Movie Title} ({Release Year}) {Quality Full}"
+ },
+ "prowlarrApplicationSchema": {
+  "configContract": "RadarrSettings",
+  "enable": true,
+  "fields": [
+   {
+    "advanced": false,
+    "helpText": "Prowlarr server URL as Radarr sees it, including http(s)://, port, and urlbase if needed",
+    "isFloat": false,
+    "label": "Prowlarr Server",
+    "name": "prowlarrUrl",
+    "order": 0,
+    "placeholder": "http://localhost:9696",
+    "privacy": "normal",
+    "type": "textbox",
+    "value": "http://localhost:9696"
+   },
+   {
+    "advanced": false,
+    "helpText": "URL used to connect to Radarr server, including http(s)://, port, and urlbase if required",
+    "isFloat": false,
+    "label": "Radarr Server",
+    "name": "baseUrl",
+    "order": 1,
+    "placeholder": "http://localhost:7878",
+    "privacy": "normal",
+    "type": "textbox",
+    "value": "http://localhost:7878"
+   },
+   {
+    "advanced": false,
+    "helpText": "The ApiKey generated by Radarr in Settings/General",
+    "isFloat": false,
+    "label": "API Key",
+    "name": "apiKey",
+    "order": 2,
+    "privacy": "apiKey",
+    "type": "textbox"
+   },
+   {
+    "advanced": true,
+    "helpText": "HTTP Basic Auth username used by Prowlarr when accessing this application. Set if the application sits behind a Basic-auth-protected reverse proxy.",
+    "isFloat": false,
+    "label": "Auth Username",
+    "name": "authUsername",
+    "order": 3,
+    "privacy": "userName",
+    "type": "textbox"
+   },
+   {
+    "advanced": true,
+    "helpText": "HTTP Basic Auth password used by Prowlarr when accessing this application. Set if the application sits behind a Basic-auth-protected reverse proxy.",
+    "isFloat": false,
+    "label": "Auth Password",
+    "name": "authPassword",
+    "order": 4,
+    "privacy": "password",
+    "type": "password"
+   },
+   {
+    "advanced": true,
+    "helpText": "Only Indexers that support these categories will be synced",
+    "isFloat": false,
+    "label": "Sync Categories",
+    "name": "syncCategories",
+    "order": 5,
+    "privacy": "normal",
+    "selectOptions": [
+     {
+      "hint": "(1000)",
+      "name": "Console",
+      "order": 0,
+      "value": 1000
+     },
+     {
+      "hint": "(1010)",
+      "name": "Console/NDS",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1010
+     },
+     {
+      "hint": "(1020)",
+      "name": "Console/PSP",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1020
+     },
+     {
+      "hint": "(1030)",
+      "name": "Console/Wii",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1030
+     },
+     {
+      "hint": "(1040)",
+      "name": "Console/XBox",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1040
+     },
+     {
+      "hint": "(1050)",
+      "name": "Console/XBox 360",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1050
+     },
+     {
+      "hint": "(1060)",
+      "name": "Console/Wiiware",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1060
+     },
+     {
+      "hint": "(1070)",
+      "name": "Console/XBox 360 DLC",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1070
+     },
+     {
+      "hint": "(1080)",
+      "name": "Console/PS3",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1080
+     },
+     {
+      "hint": "(1090)",
+      "name": "Console/Other",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1090
+     },
+     {
+      "hint": "(1110)",
+      "name": "Console/3DS",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1110
+     },
+     {
+      "hint": "(1120)",
+      "name": "Console/PS Vita",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1120
+     },
+     {
+      "hint": "(1130)",
+      "name": "Console/WiiU",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1130
+     },
+     {
+      "hint": "(1140)",
+      "name": "Console/XBox One",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1140
+     },
+     {
+      "hint": "(1180)",
+      "name": "Console/PS4",
+      "order": 0,
+      "parentValue": 1000,
+      "value": 1180
+     },
+     {
+      "hint": "(2000)",
+      "name": "Movies",
+      "order": 0,
+      "value": 2000
+     },
+     {
+      "hint": "(2010)",
+      "name": "Movies/Foreign",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2010
+     },
+     {
+      "hint": "(2020)",
+      "name": "Movies/Other",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2020
+     },
+     {
+      "hint": "(2030)",
+      "name": "Movies/SD",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2030
+     },
+     {
+      "hint": "(2040)",
+      "name": "Movies/HD",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2040
+     },
+     {
+      "hint": "(2045)",
+      "name": "Movies/UHD",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2045
+     },
+     {
+      "hint": "(2050)",
+      "name": "Movies/BluRay",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2050
+     },
+     {
+      "hint": "(2060)",
+      "name": "Movies/3D",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2060
+     },
+     {
+      "hint": "(2070)",
+      "name": "Movies/DVD",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2070
+     },
+     {
+      "hint": "(2080)",
+      "name": "Movies/WEB-DL",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2080
+     },
+     {
+      "hint": "(2090)",
+      "name": "Movies/x265",
+      "order": 0,
+      "parentValue": 2000,
+      "value": 2090
+     },
+     {
+      "hint": "(3000)",
+      "name": "Audio",
+      "order": 0,
+      "value": 3000
+     },
+     {
+      "hint": "(3010)",
+      "name": "Audio/MP3",
+      "order": 0,
+      "parentValue": 3000,
+      "value": 3010
+     },
+     {
+      "hint": "(3020)",
+      "name": "Audio/Video",
+      "order": 0,
+      "parentValue": 3000,
+      "value": 3020
+     },
+     {
+      "hint": "(3030)",
+      "name": "Audio/Audiobook",
+      "order": 0,
+      "parentValue": 3000,
+      "value": 3030
+     },
+     {
+      "hint": "(3040)",
+      "name": "Audio/Lossless",
+      "order": 0,
+      "parentValue": 3000,
+      "value": 3040
+     },
+     {
+      "hint": "(3050)",
+      "name": "Audio/Other",
+      "order": 0,
+      "parentValue": 3000,
+      "value": 3050
+     },
+     {
+      "hint": "(3060)",
+      "name": "Audio/Foreign",
+      "order": 0,
+      "parentValue": 3000,
+      "value": 3060
+     },
+     {
+      "hint": "(4000)",
+      "name": "PC",
+      "order": 0,
+      "value": 4000
+     },
+     {
+      "hint": "(4010)",
+      "name": "PC/0day",
+      "order": 0,
+      "parentValue": 4000,
+      "value": 4010
+     },
+     {
+      "hint": "(4020)",
+      "name": "PC/ISO",
+      "order": 0,
+      "parentValue": 4000,
+      "value": 4020
+     },
+     {
+      "hint": "(4030)",
+      "name": "PC/Mac",
+      "order": 0,
+      "parentValue": 4000,
+      "value": 4030
+     },
+     {
+      "hint": "(4040)",
+      "name": "PC/Mobile-Other",
+      "order": 0,
+      "parentValue": 4000,
+      "value": 4040
+     },
+     {
+      "hint": "(4050)",
+      "name": "PC/Games",
+      "order": 0,
+      "parentValue": 4000,
+      "value": 4050
+     },
+     {
+      "hint": "(4060)",
+      "name": "PC/Mobile-iOS",
+      "order": 0,
+      "parentValue": 4000,
+      "value": 4060
+     },
+     {
+      "hint": "(4070)",
+      "name": "PC/Mobile-Android",
+      "order": 0,
+      "parentValue": 4000,
+      "value": 4070
+     },
+     {
+      "hint": "(5000)",
+      "name": "TV",
+      "order": 0,
+      "value": 5000
+     },
+     {
+      "hint": "(5010)",
+      "name": "TV/WEB-DL",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5010
+     },
+     {
+      "hint": "(5020)",
+      "name": "TV/Foreign",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5020
+     },
+     {
+      "hint": "(5030)",
+      "name": "TV/SD",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5030
+     },
+     {
+      "hint": "(5040)",
+      "name": "TV/HD",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5040
+     },
+     {
+      "hint": "(5045)",
+      "name": "TV/UHD",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5045
+     },
+     {
+      "hint": "(5050)",
+      "name": "TV/Other",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5050
+     },
+     {
+      "hint": "(5060)",
+      "name": "TV/Sport",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5060
+     },
+     {
+      "hint": "(5070)",
+      "name": "TV/Anime",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5070
+     },
+     {
+      "hint": "(5080)",
+      "name": "TV/Documentary",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5080
+     },
+     {
+      "hint": "(5090)",
+      "name": "TV/x265",
+      "order": 0,
+      "parentValue": 5000,
+      "value": 5090
+     },
+     {
+      "hint": "(6000)",
+      "name": "XXX",
+      "order": 0,
+      "value": 6000
+     },
+     {
+      "hint": "(6010)",
+      "name": "XXX/DVD",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6010
+     },
+     {
+      "hint": "(6020)",
+      "name": "XXX/WMV",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6020
+     },
+     {
+      "hint": "(6030)",
+      "name": "XXX/XviD",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6030
+     },
+     {
+      "hint": "(6040)",
+      "name": "XXX/x264",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6040
+     },
+     {
+      "hint": "(6045)",
+      "name": "XXX/UHD",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6045
+     },
+     {
+      "hint": "(6050)",
+      "name": "XXX/Pack",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6050
+     },
+     {
+      "hint": "(6060)",
+      "name": "XXX/ImageSet",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6060
+     },
+     {
+      "hint": "(6070)",
+      "name": "XXX/Other",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6070
+     },
+     {
+      "hint": "(6080)",
+      "name": "XXX/SD",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6080
+     },
+     {
+      "hint": "(6090)",
+      "name": "XXX/WEB-DL",
+      "order": 0,
+      "parentValue": 6000,
+      "value": 6090
+     },
+     {
+      "hint": "(7000)",
+      "name": "Books",
+      "order": 0,
+      "value": 7000
+     },
+     {
+      "hint": "(7010)",
+      "name": "Books/Mags",
+      "order": 0,
+      "parentValue": 7000,
+      "value": 7010
+     },
+     {
+      "hint": "(7020)",
+      "name": "Books/EBook",
+      "order": 0,
+      "parentValue": 7000,
+      "value": 7020
+     },
+     {
+      "hint": "(7030)",
+      "name": "Books/Comics",
+      "order": 0,
+      "parentValue": 7000,
+      "value": 7030
+     },
+     {
+      "hint": "(7040)",
+      "name": "Books/Technical",
+      "order": 0,
+      "parentValue": 7000,
+      "value": 7040
+     },
+     {
+      "hint": "(7050)",
+      "name": "Books/Other",
+      "order": 0,
+      "parentValue": 7000,
+      "value": 7050
+     },
+     {
+      "hint": "(7060)",
+      "name": "Books/Foreign",
+      "order": 0,
+      "parentValue": 7000,
+      "value": 7060
+     },
+     {
+      "hint": "(8000)",
+      "name": "Other",
+      "order": 0,
+      "value": 8000
+     },
+     {
+      "hint": "(8010)",
+      "name": "Other/Misc",
+      "order": 0,
+      "parentValue": 8000,
+      "value": 8010
+     },
+     {
+      "hint": "(8020)",
+      "name": "Other/Hashed",
+      "order": 0,
+      "parentValue": 8000,
+      "value": 8020
+     },
+     {
+      "hint": "(0)",
+      "name": "Other",
+      "order": 0,
+      "value": 0
+     },
+     {
+      "hint": "(10)",
+      "name": "Other/Misc",
+      "order": 0,
+      "parentValue": 0,
+      "value": 10
+     },
+     {
+      "hint": "(20)",
+      "name": "Other/Hashed",
+      "order": 0,
+      "parentValue": 0,
+      "value": 20
+     }
+    ],
+    "type": "select",
+    "value": [
+     2000,
+     2010,
+     2020,
+     2030,
+     2040,
+     2045,
+     2050,
+     2060,
+     2070,
+     2080,
+     2090
+    ]
+   },
+   {
+    "advanced": true,
+    "helpText": "If a torrent is blocked by hash it may not properly be rejected during RSS/Search for some indexers, enabling this will allow it to be rejected after the torrent is grabbed, but before it is sent to the client.",
+    "isFloat": false,
+    "label": "Sync Reject Blocklisted Torrent Hashes While Grabbing",
+    "name": "syncRejectBlocklistedTorrentHashesWhileGrabbing",
+    "order": 6,
+    "privacy": "normal",
+    "type": "checkbox",
+    "value": false
+   }
+  ],
+  "implementation": "Radarr",
+  "implementationName": "Radarr",
+  "infoLink": "https://wiki.servarr.com/prowlarr/supported#radarr",
+  "presets": [],
+  "syncLevel": "fullSync",
+  "tags": []
+ },
+ "rootFolders": [],
+ "version": "7.0.3.10918"
+}
