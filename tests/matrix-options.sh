@@ -90,7 +90,9 @@ chk systemd.timers.matrix-accounts.timerConfig.OnUnitInactiveSec '"15min"'
 chk $a.serviceConfig.DynamicUser true
 chk $a.serviceConfig.User '"matrix-authentication-service"'
 has $a.after matrix-authentication-service.service
-has $a.requires matrix-authentication-service.service
+has $a.requisite matrix-authentication-service.service
+hasnt $a.requires matrix-authentication-service
+chk $a.restartIfChanged false
 has $a.serviceConfig.LoadCredential 'password-indegrowl:/run/secrets/matrix_password_indegrowl'
 has $a.serviceConfig.LoadCredential 'password-lunastixx:/run/secrets/matrix_password_lunastixx'
 has $a.serviceConfig.LoadCredential 'config-0:/run/secrets/rendered/mas-runtime.yaml'

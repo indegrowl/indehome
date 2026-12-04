@@ -233,8 +233,7 @@ pkgs.testers.runNixOSTest {
                          {"username": "intruder", "password": "intruder-password-1", "auth": {"type": "m.login.dummy"}})
         assert code != 200, f"register: {code} {body}"
         code, body = req("GET", f"https://account.{domain}/register")
-        print(f"GET /register: {code}")
-        assert code != 200 or 'name="password"' not in str(body), f"MAS offers a registration form: {code}"
+        assert code != 200, f"MAS /register: {code}"  # 303 to the login page
         code, _ = login("intruder", "intruder-password-1")
         assert code == 403, f"intruder login: {code}"
 
@@ -269,8 +268,10 @@ pkgs.testers.runNixOSTest {
     with subtest("accounts_unit_never_resets_password"):
         new = "lunastixx-changed-in-the-app"
         laptop.succeed(f"mas-admin manage set-password --ignore-complexity lunastixx {new}")
+        since = laptop.succeed("date +%s").strip()
         laptop.succeed("systemctl restart matrix-accounts.service")  # fails if the run fails
-        laptop.succeed("journalctl -b -u matrix-accounts.service | grep -qx '.*exists: lunastixx'")
+        run = laptop.succeed(f"journalctl -u matrix-accounts.service --since @{since}")
+        assert "Finished" in run and "created:" not in run, run
         token("lunastixx", new)
         code, body = login("lunastixx", pw["lunastixx"])
         assert code == 403, f"old password: {code} {body}"
@@ -281,23 +282,26 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("systemctl is-active matrix-accounts.timer")
         laptop.fail("systemctl show -p WantedBy --value matrix-accounts.service | grep -q multi-user.target")
         laptop.fail("systemctl show -p Wants --value multi-user.target | grep -q matrix-accounts")
-        # MAS down, and unhealthy when the accounts run pulls it back up.
-        laptop.succeed("systemctl stop matrix-authentication-service.service matrix-accounts.timer")
+        # MAS stopped (maintenance): a run fails at once and leaves MAS stopped.
+        laptop.succeed("systemctl stop matrix-authentication-service.service")
+        rc, out = laptop.execute("timeout 20 systemctl start matrix-accounts.service 2>&1")
+        assert rc not in (0, 124), f"start with MAS stopped: exit {rc} {out}"  # 124: it blocked
+        laptop.fail("systemctl is-active matrix-authentication-service.service")
+        laptop.fail("systemctl list-jobs --no-legend | grep -q matrix-")
+        # MAS running but unhealthy: a run as the timer starts it (no waiting) waits on MAS, and
+        # what a switch does meanwhile (reload, start or restart the timer) returns at once.
+        laptop.succeed("systemctl start matrix-authentication-service.service")
         laptop.succeed("nft add table inet masdown; nft add chain inet masdown out '{ type filter hook output priority 0; }'; nft add rule inet masdown out tcp dport 8091 reject with tcp reset")
-        laptop.succeed("timeout 20 systemctl start matrix-accounts.timer")
-        nxt = laptop.succeed("systemctl show -p NextElapseUSecMonotonic --value matrix-accounts.timer").strip()
-        assert nxt not in ("", "infinity"), f"the timer has no next run: {nxt!r}"
-        # A run as the timer starts it (no waiting), while MAS can't be healthy: what a switch
-        # does next (reload, start units) returns at once.
         laptop.succeed("timeout 20 systemctl start --no-block matrix-accounts.service")
         laptop.wait_until_succeeds("systemctl show -p ActiveState --value matrix-accounts.service | grep -qx activating", timeout=timedelta(seconds=30))
         laptop.succeed("timeout 20 systemctl daemon-reload")
         laptop.succeed("timeout 20 systemctl restart matrix-accounts.timer")
+        nxt = laptop.succeed("systemctl show -p NextElapseUSecMonotonic --value matrix-accounts.timer").strip()
+        assert nxt not in ("", "infinity"), f"the timer has no next run: {nxt!r}"
         laptop.succeed("systemctl show -p ActiveState --value matrix-accounts.service | grep -qx activating")  # still waiting on MAS
         laptop.succeed("nft delete table inet masdown")
         laptop.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value matrix-accounts.service)\" = inactive", timeout=timedelta(seconds=90))
         laptop.succeed("test \"$(systemctl show -p Result --value matrix-accounts.service)\" = success")
-        laptop.succeed("systemctl is-active matrix-authentication-service.service")  # pulled up by the run
         laptop.succeed("systemctl is-active matrix-accounts.timer")
         laptop.fail("systemctl list-jobs --no-legend | grep -q matrix-accounts.service")
 
@@ -324,7 +328,7 @@ pkgs.testers.runNixOSTest {
     with subtest("dump_and_restore"):
         laptop.succeed("db-dump.sh /var/lib/db-dumps matrix-synapse matrix-authentication-service")
         laptop.succeed("test -s /var/lib/db-dumps/matrix-synapse.dump -a -s /var/lib/db-dumps/matrix-authentication-service.dump")
-        # The timer too: an accounts run would pull MAS up while its database is gone.
+        # The timer too (harmless: a run would fail at once while MAS is stopped).
         laptop.succeed("systemctl stop matrix-accounts.timer matrix-accounts.service matrix-authentication-service.service matrix-synapse.service")
         for db, owner in [("matrix-synapse", "matrix-synapse"), ("matrix-authentication-service", "matrix-authentication-service")]:
             laptop.succeed(f"runuser -u postgres -- dropdb {db}")

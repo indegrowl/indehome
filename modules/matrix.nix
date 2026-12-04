@@ -42,10 +42,9 @@ let
   accountsStart = pkgs.writeShellScript "matrix-accounts-start" ''
     set -eu
     ${lib.getExe' pkgs.gettext "envsubst"} '$CREDENTIALS_DIRECTORY' < ${masStoreConfig} > "$RUNTIME_DIRECTORY/config.yaml"
-    i=0
+    deadline=$((SECONDS + 60))
     until ${lib.getExe pkgs.curl} -fsS --max-time 5 -o /dev/null http://127.0.0.1:8091/health; do
-      i=$((i + 1))
-      [ "$i" -lt 60 ] || { echo "matrix-accounts: MAS not healthy after 60 s" >&2; exit 1; }
+      [ "$SECONDS" -lt "$deadline" ] || { echo "matrix-accounts: MAS not healthy after 60 s" >&2; exit 1; }
       sleep 1
     done
     MAS_CONFIGS="--config $RUNTIME_DIRECTORY/config.yaml --config $CREDENTIALS_DIRECTORY/config-0" \
@@ -184,8 +183,12 @@ in
     systemd.services.matrix-accounts = {
       description = "Create the declared Matrix accounts if missing (never resets one)";
       after = [ "matrix-authentication-service.service" ];
-      requires = [ "matrix-authentication-service.service" ];
-      # Started only by the timer below (not by multi-user.target, not by a switch).
+      # Requisite, not Requires: a run never starts MAS (stopped for maintenance or a restore);
+      # it fails at once and the next timer tick tries again.
+      requisite = [ "matrix-authentication-service.service" ];
+      # Started only by the timer below (not by multi-user.target, not by a switch), and a switch
+      # that changes this unit doesn't restart it (that would wait on MAS too).
+      restartIfChanged = false;
       path = [ config.services.postgresql.package mas.package ];
       serviceConfig = {
         # No RemainAfterExit: the unit goes back to inactive after each run, so the timer's

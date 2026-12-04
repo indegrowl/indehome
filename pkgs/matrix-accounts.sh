@@ -10,10 +10,8 @@ for pair in "$@"; do
   # On stdin, not -c: psql only substitutes :'u' (quoted, so no injection) in input it reads.
   found=$(printf '%s\n' "SELECT 1 FROM users WHERE username = :'u'" |
     psql -X -v ON_ERROR_STOP=1 -d matrix-authentication-service -tA -v u="$user")
-  if [ "$found" = 1 ]; then
-    echo "exists: $user"
-    continue
-  fi
+  # Silent for an existing account: the timer runs this every 15 minutes.
+  [ "$found" = 1 ] && continue
   # A plain assignment, so an unreadable file stops the script (set -e) instead of an empty password.
   password=$(cat "$file")
   [ -n "$password" ] || { echo "matrix-accounts: empty password file for $user" >&2; exit 1; }
