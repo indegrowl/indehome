@@ -1,6 +1,6 @@
 # indehome media stack: roadmap
 
-Date: 2026-12-04 · Status: roadmap agreed; step 1 (media storage + own Google OAuth client) proposed, not yet approved
+Date: 2026-12-04 · Status: roadmap agreed; steps 1a and 1b built 2026-12-04; step 1c (music image) approved, not built
 
 Part of phase 3 ("Services") of [the indehome design](2026-12-03-indehome-design.md), started before phase 2 (external storage): media starts on the internal SSD inside a capped image (step 1) and moves to the enclosure later.
 
@@ -51,7 +51,9 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 ### Storage and backups
 
 - **Media lives under `/srv/media`, capped at 256 GB. (owner)** See step 1.
-- **Music is backed up to Drive. (owner)** `/srv/media/music` joins the backup in step 10. Movies, TV and downloads are not backed up.
+- **Music has its own 100 GB image at `/srv/music`. (owner, 2026-12-04)** See step 1c.
+- **No media is in the backup. (owner, 2026-12-04)** The restic backup stays `/home` and `/var/lib` only.
+- **Music is uploaded to Drive as plain files, not backed up. (owner, 2026-12-04)** A browsable `Music` folder the owner can open in Drive and copy to a Digital Audio Player. **One-way mirror (owner)**; details in step 9. The Drive copy is the only second copy of the music.
 - Backups move off rclone's shared Google app to the owner's own OAuth client **in step 1 (owner, 2026-12-04; was step 9)**: the 2026-12-04 nightly backup already hit "Quota exceeded … requests per minute" on the shared app (it succeeded after retries).
 
 ## Approaches considered
@@ -83,20 +85,20 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 | Step | What |
 |---|---|
 | **8. Seerr** | `seer.indegrowl.com`, Jellyfin sign-in, only the owner auto-approved |
-| **9. Music** | Lidarr + slskd + Soularr (packaged here), lossy only, `/srv/media/music` backed up, Symfonium through Jellyfin |
+| **9. Music** | Lidarr + slskd + Soularr (packaged here), lossy only, library in `/srv/music/library`, Symfonium through Jellyfin, and the Drive upload (below) |
 | **Maybe** | Pokémon Horizons sync, ported from the old stack (owner to decide) |
 
-## Step 1a: media storage (proposal, awaiting approval)
+## Step 1a: media storage (built 2026-12-04)
 
 - **The cap:** a 256 GB ext4 disk image, `/srv/media.img`, on the internal SSD, mounted at `/srv/media`. Hard cap: when full, downloads fail and the root filesystem (433 GB free on 2026-12-04) keeps at least ~177 GB. One filesystem, so hardlinks between `downloads/` and the library folders work. The file is sparse and grows as media arrives; the loop mount passes discards, so the weekly `fstrim` gives deleted space back.
 - **Second guard:** each *arr app's "minimum free space" setting (from step 4 on), so grabs stop before the image is full.
-- **Layout:** `/srv/media/{downloads,movies,tv,music}`, group `media` (every app joins it), setgid directories so new files stay in the group, group-writable.
+- **Layout:** `/srv/media/{downloads,movies,tv}` (music moved to its own image, step 1c), group `media` (every app joins it), setgid directories so new files stay in the group, group-writable.
 - **Later:** the enclosure is mounted at the same `/srv/media`; nothing else changes.
 - **Backup:** `/srv` is already outside the backup paths, so the image is never uploaded.
 - **Ruled out:** ext4 quotas on the root filesystem (enabling them needs the root partition unmounted, meaning a session at the laptop); shrinking the partition (same, and riskier); only the apps' own limits (soft; qBittorrent has none).
 - **Done when:** the mount comes back after a reboot, the cap holds (a write past 256 GB fails, tested on a small image in the VM test), and a hardlink from `downloads/` into `movies/` works with the right group.
 
-## Step 1b: own Google OAuth client for backups (proposal, awaiting approval)
+## Step 1b: own Google OAuth client for backups (built 2026-12-04)
 
 **Why:** rclone's shared Google app is rate-limited for everyone who uses it; the 2026-12-04 backup already hit its per-minute quota. Moving now, while the backup is small, is cheap. **(owner: do it in step 1)**
 
@@ -128,4 +130,21 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 **Done when:** the backup run finishes with no "Quota exceeded" lines in its log; `restic snapshots` lists the earlier snapshots plus the new one in the same `indehome-backup` store; restoring one file gives an identical copy; `rclone.conf` on the laptop shows the owner's client ID.
 
 **If it fails:** the old shared-app token is gone from `secrets.yml` once step 2 runs, so a rollback means running `rclone authorize "drive"` again without an ID and secret. The backup data on Drive isn't touched either way.
+
+## Step 1c: music image (approved 2026-12-04, not built)
+
+- **`/srv/music.img`, 100 GB, mounted at `/srv/music`. (owner: separate image, 100 GB; path: Claude's call)** Same construction as step 1a: sparse ext4 file, created once and never reformatted, a mount that cannot block the boot. Its own top-level path, not nested in `/srv/media`, so either image can fail without taking the other down.
+- **Layout (Claude's call):** `/srv/music/library` (what Jellyfin plays and what is uploaded to Drive) and `/srv/music/downloads` (music downloads land here so Lidarr can hardlink inside the same filesystem). Group `media`, setgid, `2775`, as in 1a.
+- The empty `/srv/media/music` folder from 1a is removed.
+- **Disk:** caps total 356 GB on a disk with 433 GB free (2026-12-04): the system keeps at least ~77 GB; it uses 11 GB today. Accepted with the design.
+- Ships with the review fix to 1a (`sync` around the image rename on first creation).
+- **Done when:** `/srv/music` is mounted with its folders, a hardlink from `downloads/` into `library/` works, the 100 GB cap holds (small image in the VM test), and `/srv/media` is unaffected.
+
+## Step 9 addition: music upload to Drive (approved design, built in step 9)
+
+- **One-way mirror (owner)** of `/srv/music/library` to `Drive:/Music` with rclone (`rclone sync`), using the same Google client and token as the backup.
+- **Removed or replaced files** go to `Drive:/Music-removed/<date>/` (`--backup-dir`); dated folders older than 30 days are deleted. **(30 days: Claude's call)**
+- **Never runs unless `/srv/music` is mounted** (`RequiresMountsFor` plus a check that `library/` exists): a missing image must never mirror as "delete everything".
+- **When:** nightly at 04:00, an hour after the backup **(Claude's call)**; an upload after each Lidarr import is decided in step 9.
+- The laptop is the only source: nothing added to Drive's Music folder comes back.
 
