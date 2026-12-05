@@ -11,6 +11,7 @@
     ../../modules/backup.nix
     ../../modules/postgres.nix
     ../../modules/matrix.nix
+    ../../modules/wordle-bot.nix
     ../../modules/media-storage.nix
     ../../modules/surfshark.nix
     ../../modules/qbittorrent.nix

@@ -51,7 +51,7 @@ chk 'sops.templates."synapse-runtime.yaml".mode' '"0400"'
 chk indehome.matrix.synapseRuntimeConfig '"/run/secrets/rendered/synapse-runtime.yaml"'
 chk indehome.matrix.masRuntimeConfig '"/run/secrets/rendered/mas-runtime.yaml"'
 chk indehome.matrix.masSigningKeyFile '"/run/secrets/mas_signing_key"'
-chk indehome.matrix.accounts '{"indegrowl":"/run/secrets/matrix_password_indegrowl","lunastixx":"/run/secrets/matrix_password_lunastixx"}'
+chk indehome.matrix.accounts '{"indegrowl":"/run/secrets/matrix_password_indegrowl","lunastixx":"/run/secrets/matrix_password_lunastixx","wordle":"/run/secrets/matrix_password_wordle"}'
 # The server name is the host Synapse runs on: Synapse's public URL is the name itself, MAS is
 # account.<name>, and MAS's homeserver is the name.
 P=$(nix eval --raw "$c.sops.placeholder.matrix_domain" 2>/dev/null)

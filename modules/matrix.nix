@@ -3,8 +3,8 @@
 # matrix.<domain>) to Synapse on 8008 and account.<server name> to MAS on 8090 through the
 # WireGuard tunnel. Both listen on 0.0.0.0, but the firewall lets in only 10.77.0.1 arriving
 # on wg0, so a tunnel restart never breaks a listener. MAS's health check (8091) is on 127.0.0.1
-# only. No federation, no open sign-up: the two declared accounts below are the only ones,
-# created once (matrix-accounts.service, never reset). That unit runs from a timer, never from a
+# only. No federation, no open sign-up: the declared accounts below (the two people and the
+# Wordle bot) are the only ones, created once (matrix-accounts.service, never reset). That unit runs from a timer, never from a
 # switch, so a deploy never waits on MAS being healthy.
 #
 # The server name is never in this repo or the Nix store: it is `matrix_domain` in secrets.yml
@@ -106,6 +106,7 @@ in
       default = {
         indegrowl = s.matrix_password_indegrowl.path;
         lunastixx = s.matrix_password_lunastixx.path;
+        wordle = s.matrix_password_wordle.path; # the Wordle bot (modules/wordle-bot.nix)
       };
       description = "Accounts created if missing: localpart to initial-password file. Never reset.";
     };

@@ -28,6 +28,7 @@ let
     "mas_signing_key"
     "matrix_password_indegrowl"
     "matrix_password_lunastixx"
+    "matrix_password_wordle"
   ];
 in
 {
