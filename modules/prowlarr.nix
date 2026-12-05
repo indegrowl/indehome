@@ -139,7 +139,9 @@ in
           name = "The Pirate Bay";
           implementation = "Cardigann";
           definitionFile = "thepiratebay";
-          fields = { apiurl = "apibay.org"; top100 = 6; uploader = ""; };
+          # top100 1 (Movies/TV): its list backs the keyword-less test searches; "All" (6) held no
+          # TV, so Sonarr refused the indexer.
+          fields = { apiurl = "apibay.org"; top100 = 1; uploader = ""; };
         })
         (indexer {
           name = "YTS";

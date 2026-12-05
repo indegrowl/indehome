@@ -203,7 +203,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
   | Indexer | Prowlarr implementation / definition | Settings (all others at their defaults) | FlareSolverr tag |
   |---|---|---|---|
   | 1337x | Cardigann `1337x` | uploader empty, sort 2, type 1, primary download link 1, fallback 0, disablesort false | yes |
-  | The Pirate Bay | Cardigann `thepiratebay` | apiurl `apibay.org`, top100 6, uploader empty | no |
+  | The Pirate Bay | Cardigann `thepiratebay` | apiurl `apibay.org`, top100 1 (Movies/TV; 6 "All" held no TV, so Sonarr refused it, 2026-12-05), uploader empty | no |
   | YTS | Cardigann `yts` | apiurl `movies-api.accel.li` | no |
   | Nyaa | Cardigann `nyaasi` | prefer_magnet_links true, sonarr/radarr compatibility false, strip_s01 false, filter-id 0, cat-id 0, sort 0, type 1 | no |
   | EZTV | Cardigann `eztv` | defaults | yes |
@@ -306,6 +306,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 - **One step for both apps.** Roadmap step 5 is folded into step 4.
 - **Quality rules come from Recyclarr, using the community TRaSH Guides presets as they are: "don't reinvent the wheel".** This replaces the old stack's own rules (English original > Hindi original > English dub, x265 preferred, HDTV allowed). In practice:
   - Radarr uses TRaSH's **"HD Bluray + WEB"** profile and Sonarr uses **"WEB-1080p"**. Both are 1080p only.
+  - **Sonarr's "WEB-1080p" also allows Bluray-1080p (owner, 2026-12-05).** Older shows (Breaking Bad) only reach 1080p on BluRay; TRaSH has no English Sonarr profile with plain BluRay (only Remux + WEB). Recyclarr overrides the preset's quality list: Bluray-1080p ranked above WEB 1080p, cutoff left at WEB 1080p so a season is never downloaded again only to swap one for the other. x265, remux and upscales stay blocked. The profile keeps its name so titles already added stay on it.
   - **x265 at 1080p stays blocked, as the presets do it.** The owner chose picture quality over fitting more into 256 GB, because "picture quality will become a priority soon". AV1 is blocked (the presets do this too, and it matches the old "avoid AV1"). The presets take no HDTV releases.
   - **Original language over dubbed, unless the owner says otherwise.** The default profile in each app adds TRaSH's "Language: Not Original" custom format at its guide score (-10000), so a release not in the title's original language (TMDb for movies, TheTVDB for shows) is refused and the title waits.
   - **"Unless specified otherwise"** is a second profile in each app, **"Any language"**: the same preset without the language rule. The owner picks it on a title when they want a dub. (Profile split: Claude's proposal; the owner agreed to the overall direction.)

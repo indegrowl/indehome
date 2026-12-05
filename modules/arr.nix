@@ -17,9 +17,9 @@
 # fails the setup like any other item (retried every 30 s).
 #
 # Quality rules come from Recyclarr (TRaSH Guides presets): Radarr "HD Bluray + WEB", Sonarr
-# "WEB-1080p", each with "Language: Not Original" at -10000, plus an "Any language" copy of each
-# without it (picked per title for a dub). It runs after the apps start, before their setups, and
-# daily at 05:00. A failed sync leaves the apps on the last synced rules (the setups still run);
+# "WEB-1080p" with Bluray-1080p allowed too, each with "Language: Not Original" at -10000, plus an
+# "Any language" copy of each without it (picked per title for a dub). It runs after the apps
+# start, before their setups, and daily at 05:00. A failed sync leaves the apps on the last synced rules (the setups still run);
 # it never deletes formats or profiles. Recyclarr 8.8.1 can't set Radarr's profile language: it
 # creates both profiles with Original (which would refuse dubs even in "Any language"), so
 # radarr-setup sets them to Any (and radarr-profiles.service again after each successful sync, in
@@ -254,6 +254,30 @@ let
       languageGroup = "74aff4168620ed49dcc67e92b2c2a5b4"; # [Optional] Language Profiles
     };
   };
+
+  # Sonarr's WEB-1080p preset with Bluray-1080p allowed too (owner, 2026-12-05: older shows
+  # only reach 1080p on BluRay). The preset's list and order, Bluray-1080p moved to the top;
+  # the cutoff stays WEB 1080p, so either one is good enough and a season is never downloaded
+  # again only to swap WEB for BluRay. x265, remux and upscales stay out (formats and list).
+  sonarrQualityOverride = {
+    upgrade = { allowed = true; until_quality = "WEB 1080p"; };
+    qualities = [
+      { name = "Bluray-1080p"; }
+      { name = "WEB 1080p"; qualities = [ "WEBRip-1080p" "WEBDL-1080p" ]; }
+    ] ++ map (name: { inherit name; enabled = false; }) [
+      "Bluray-2160p Remux" "Bluray-2160p"
+    ] ++ [
+      { name = "WEB 2160p"; qualities = [ "WEBRip-2160p" "WEBDL-2160p" ]; enabled = false; }
+    ] ++ map (name: { inherit name; enabled = false; }) [
+      "HDTV-2160p" "Bluray-1080p Remux" "Bluray-720p"
+    ] ++ [
+      { name = "WEB 720p"; qualities = [ "WEBRip-720p" "WEBDL-720p" ]; enabled = false; }
+    ] ++ map (name: { inherit name; enabled = false; }) [
+      "Raw-HD" "HDTV-1080p" "HDTV-720p" "Bluray-576p" "Bluray-480p" "DVD"
+    ] ++ [
+      { name = "WEB 480p"; qualities = [ "WEBRip-480p" "WEBDL-480p" ]; enabled = false; }
+    ] ++ map (name: { inherit name; enabled = false; }) [ "SDTV" "Unknown" ];
+  };
 in
 {
   options.indehome = {
@@ -324,8 +348,8 @@ in
             delete_old_custom_formats = false;
             quality_definition.type = "series";
             quality_profiles = [
-              { trash_id = trash.sonarr.profile; name = "WEB-1080p"; }
-              { trash_id = trash.sonarr.profile; name = "Any language"; }
+              ({ trash_id = trash.sonarr.profile; name = "WEB-1080p"; } // sonarrQualityOverride)
+              ({ trash_id = trash.sonarr.profile; name = "Any language"; } // sonarrQualityOverride)
             ];
             # For WEB-1080p this default group's only default format is "Language: Not Original",
             # and a default group goes to every variant: skipped, and the format added to WEB-1080p

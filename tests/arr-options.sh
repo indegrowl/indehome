@@ -131,6 +131,12 @@ ychk 'map (p: p.name) s.radarr.radarr.quality_profiles' '["HD Bluray + WEB","Any
 ychk 'map (p: p.name) s.sonarr.sonarr.quality_profiles' '["WEB-1080p","Any language"]'
 ychk 'map (p: p.trash_id) s.radarr.radarr.quality_profiles' '["d1d67249d3890e49bc12e275d989a7e9","d1d67249d3890e49bc12e275d989a7e9"]'
 ychk 'map (p: p.trash_id) s.sonarr.sonarr.quality_profiles' '["72dae194fc92bf828f32cde7744e51a1","72dae194fc92bf828f32cde7744e51a1"]'
+# Sonarr allows Bluray-1080p (ranked first, enabled), WEB 1080p second; cutoff WEB 1080p; on both profiles.
+ychk 'map (p: map (i: let q = builtins.elemAt p.qualities i; in { inherit (q) name; on = q.enabled or true; }) [ 0 1 ]) s.sonarr.sonarr.quality_profiles' '[[{"name":"Bluray-1080p","on":true},{"name":"WEB 1080p","on":true}],[{"name":"Bluray-1080p","on":true},{"name":"WEB 1080p","on":true}]]'
+ychk 'map (p: p.upgrade.until_quality) s.sonarr.sonarr.quality_profiles' '["WEB 1080p","WEB 1080p"]'
+ychk 'map (p: builtins.all (q: !(q.enabled or true)) (builtins.genList (i: builtins.elemAt p.qualities (i + 2)) (builtins.length p.qualities - 2))) s.sonarr.sonarr.quality_profiles' '[true,true]'
+ychk 'map (p: builtins.length p.qualities) s.sonarr.sonarr.quality_profiles' '[18,18]'
+ychk 'map (p: [ p.upgrade.allowed (builtins.elemAt p.qualities 1).qualities ]) s.sonarr.sonarr.quality_profiles' '[[true,["WEBRip-1080p","WEBDL-1080p"]],[true,["WEBRip-1080p","WEBDL-1080p"]]]'
 ychk 's.sonarr.sonarr.custom_format_groups.skip' '["74aff4168620ed49dcc67e92b2c2a5b4"]'
 ychk 'map (a: a.quality_definition.type) [ s.radarr.radarr s.sonarr.sonarr ]' '["movie","series"]'
 ychk 'map (a: a.delete_old_custom_formats) [ s.radarr.radarr s.sonarr.sonarr ]' '[false,false]'

@@ -117,7 +117,7 @@ pkgs.testers.runNixOSTest {
         want = {
             "1337x": ("1337x", {"uploader": "", "sort": 2, "type": 1, "primarydownloadlink": 1,
                                 "fallbackdownloadlink": 0, "disablesort": False}, True),
-            "The Pirate Bay": ("thepiratebay", {"apiurl": "apibay.org", "top100": 6, "uploader": ""}, False),
+            "The Pirate Bay": ("thepiratebay", {"apiurl": "apibay.org", "top100": 1, "uploader": ""}, False),
             "YTS": ("yts", {"apiurl": "movies-api.accel.li"}, False),
             "Nyaa": ("nyaasi", {"prefer_magnet_links": True, "sonarr_compatibility": False, "strip_s01": False,
                                 "radarr_compatibility": False, "filter-id": 0, "cat-id": 0, "sort": 0, "type": 1}, False),
