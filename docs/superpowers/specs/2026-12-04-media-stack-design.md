@@ -18,7 +18,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 
 - **Native NixOS services, not Podman. (owner)** NixOS 26.11 ships Sonarr, Radarr, Lidarr, Prowlarr, Jellyfin, Seerr, FlareSolverr, slskd, qBittorrent (5.3) and Recyclarr. Soularr is not in nixpkgs: packaged in this repo. **(checked 2026-12-04)**
 - **Apps:** qBittorrent, Prowlarr, FlareSolverr, Sonarr, Radarr, Jellyfin, Seerr, Lidarr, slskd (Soulseek), Soularr. **(owner)**
-- **VPN:** qBittorrent, Prowlarr, FlareSolverr and slskd run in a network namespace whose only exit is Surfshark's WireGuard (VPN-Confinement flake input), so a dropped VPN means no traffic, not leaked traffic. **(proposal)** Known limit: Surfshark has no port forwarding, so seeding and Soulseek transfers with other unconnectable peers are limited.
+- **VPN:** qBittorrent and slskd run in a network namespace whose only exit is Surfshark's WireGuard (VPN-Confinement flake input), so a dropped VPN means no traffic, not leaked traffic. **(proposal)** Prowlarr and FlareSolverr started inside it too and left it on 2026-12-05 (owner; see "Change: searching leaves the VPN"). Known limit: Surfshark has no port forwarding, so seeding and Soulseek transfers with other unconnectable peers are limited.
 - **Secrets:** every app gets its own long random password and API key, in `secrets.yml`, set by the config, never typed into web pages. The owner keeps only their own Jellyfin login in Bitwarden. **(proposal)**
 - **Memory:** each service gets a memory cap (8 GB laptop). **(proposal)**
 
@@ -433,6 +433,28 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 - How Recyclarr 8 expresses a second, renamed profile from the same TRaSH template ("Any language").
 - Where the pinned TRaSH Guides copy for the VM test comes from.
 - Whether the NixOS modules' hardening for Radarr and Sonarr needs adjusting for `/srv/media`.
+
+## Change: searching leaves the VPN (owner, 2026-12-05)
+
+**Intent:** 1337x, EZTV and RuTracker never worked from Surfshark: Cloudflare showed its check to every Surfshark address and FlareSolverr timed out. The owner asked to take everything but qBittorrent out of the VPN so the searches work. Radarr and Sonarr were already outside it, so this moves Prowlarr and FlareSolverr.
+
+**Evidence (2026-12-05, from the laptop's own connection, throwaway FlareSolverr on 127.0.0.1):**
+- Excitel's DNS answers `1337x.to` and `eztvx.to` with its block page (`domain.block.excitel.in`). Cloudflare's and Quad9's resolvers answer them normally over plain DNS, and DNS-over-TLS (port 853) to both is reachable.
+- With the real addresses, FlareSolverr loaded EZTV (16 s) and RuTracker (2 s) without Cloudflare even challenging. 1337x was cut every time (`ERR_CONNECTION_RESET`, 3 of 3) while plain curl reached its Cloudflare page: Excitel interferes with it, nothing we can fix. 1337x stays declared and keeps failing, as before.
+
+**Decided (owner):** Prowlarr and FlareSolverr run on the host. qBittorrent (and slskd later) stay in `surf`: downloads never use the home connection. Accepted cost: tracker sites see the home IP when searching, and Excitel still sees which sites Prowlarr connects to (SNI) even with encrypted DNS.
+
+**How (Claude's calls):**
+- **Encrypted DNS for the whole laptop:** systemd-resolved with DNS-over-TLS strict (`DNSOverTLS = yes`) to Cloudflare (`1.1.1.1`, `1.0.0.1`, `cloudflare-dns.com`) and Quad9 (`9.9.9.9`, `dns.quad9.net`), no fallback servers. NetworkManager hands DNS to resolved and the Wi-Fi profile drops the router's DNS (`ipv4.dns` empty, `ignore-auto-dns` on IPv4 and IPv6), so Excitel's resolver is never asked. The `surf` namespace keeps Surfshark's DNS (VPN-Confinement's own resolv.conf). Per-service DNS was rejected: it would need its own resolver just for Prowlarr, and the router's DNS gains the laptop nothing.
+- **Prowlarr** on the host, web page at `http://192.168.1.5:9696`, home network only (nftables rule like Radarr/Sonarr's). Its port mapping into `surf` goes away.
+- **FlareSolverr** on the host, listening on `127.0.0.1:8191` only (`HOST=127.0.0.1`); Prowlarr's proxy stays `http://127.0.0.1:8191/`.
+- **prowlarr-setup** runs on the host (same hardening; the comment about the namespace's kill switch goes).
+- **Wiring:** Radarr and Sonarr reach Prowlarr at `http://127.0.0.1:9696`; Prowlarr's applications use `prowlarrUrl` `http://127.0.0.1:9696` and `baseUrl` `http://127.0.0.1:7878` / `:8989`. The namespace no longer needs to reach the host: `allowedEgress 192.168.15.5` and the `surf-br` firewall rule for 7878/8989 go. The host still reaches qBittorrent at `192.168.15.1:8080` (`allowedIngress 192.168.15.5`, declared in modules/qbittorrent.nix).
+- **surf.service** no longer starts Prowlarr and FlareSolverr after it comes up; they start at boot like any service.
+
+**Tests:** the option checks (prowlarr, arr, network) follow the new layout; the Prowlarr VM test checks the services are not confined, the page answers the LAN and not the outside, FlareSolverr answers only on 127.0.0.1; the Radarr/Sonarr VM test runs with the new addresses; the qBittorrent VPN test still shows the kill switch.
+
+**Done when (on the laptop):** `resolvectl` shows DNS-over-TLS to the declared servers and `1337x.to` resolves to Cloudflare, not Excitel; Prowlarr's indexer tests pass for EZTV and RuTracker (login included); a search returns results from them; Radarr and Sonarr still see the indexers; qBittorrent's public IP is still Surfshark's.
 
 ## Step 9 addition: music upload to Drive (approved design, built in step 9)
 
