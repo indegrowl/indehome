@@ -38,7 +38,7 @@ class BotTests(unittest.TestCase):
         board = originals(c)
         self.assertEqual(len(board), 1)
         self.assertEqual(c.pinned_ids, ["$other", board[0]["event_id"]])
-        self.assertEqual(c.text_of(board[0]["event_id"]), "I: 🔥0 🏆0 · L: 🔥0 🏆0")
+        self.assertEqual(c.text_of(board[0]["event_id"]), "𝗜 🔥0 🏆0 ┃ 𝗟 🔥0 🏆0")
 
     def test_restart_reuses_board(self):
         c = FakeClient()
@@ -49,7 +49,7 @@ class BotTests(unittest.TestCase):
         make(c, clock).start()
         self.assertEqual(len(originals(c)), 1)
         self.assertEqual(len(c.sent), before + 1)  # one edit
-        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "I: 🔥1 🏆1 · L: 🔥0 🏆0")
+        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "𝗜 🔥1 🏆1 ┃ 𝗟 🔥0 🏆0")
 
     def test_rebuilds_from_history(self):
         events = [msg(I, result_body(1995, 4), D5), msg(L, result_body(1995, 2), D5)]
@@ -58,7 +58,7 @@ class BotTests(unittest.TestCase):
         events += [msg(L, f"chat {n}", D6 + n) for n in range(300)]
         c = FakeClient(events)
         make(c, Clock(D6)).start()
-        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "I: 🔥2 🏆2 · L: 🔥2 🏆0")
+        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "𝗜 🔥2 🏆2 ┃ 𝗟 🔥2 🏆0")
 
     def test_history_paging_stops_before_start_day(self):
         old = [msg(I, f"old {n}", ist_ms(2026, 11, 1) + n) for n in range(500)]
@@ -75,7 +75,7 @@ class BotTests(unittest.TestCase):
         b = make(c, Clock(D5))
         b.start()
         b.step()
-        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "I: 🔥0 🏆0 · L: 🔥1 🏆1")
+        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "𝗜 🔥0 🏆0 ┃ 𝗟 🔥1 🏆1")
 
     def test_edits_only_on_change(self):
         c = FakeClient()
@@ -98,10 +98,10 @@ class BotTests(unittest.TestCase):
         clock.t = D6
         c.deliver(msg(L, result_body(1996, 4), D6))
         b.step()
-        self.assertEqual(c.text_of(board), "I: 🔥1 🏆1 · L: 🔥2 🏆2")  # 1996 not over yet for I
+        self.assertEqual(c.text_of(board), "𝗜 🔥1 🏆1 ┃ 𝗟 🔥2 🏆2")  # 1996 not over yet for I
         clock.t = ist_ms(2026, 12, 7, 0, 0) + 30000
         b.step()
-        self.assertEqual(c.text_of(board), "I: 🔥0 🏆0 · L: 🔥2 🏆2")
+        self.assertEqual(c.text_of(board), "𝗜 🔥0 🏆0 ┃ 𝗟 🔥2 🏆2")
 
     def test_sync_timeout_wakes_after_midnight(self):
         c = FakeClient()
@@ -130,7 +130,7 @@ class BotTests(unittest.TestCase):
         self.assertEqual(len(originals(c)), 1)
         c.deliver(msg(I, result_body(1995, 4), D5))
         b.step()
-        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "I: 🔥1 🏆1 · L: 🔥0 🏆0")
+        self.assertEqual(c.text_of(originals(c)[0]["event_id"]), "𝗜 🔥1 🏆1 ┃ 𝗟 🔥0 🏆0")
         c.pin_forbidden = False
         c.deliver(msg(L, result_body(1995, 4), D5))
         b.step()

@@ -89,7 +89,7 @@ class Streaks(unittest.TestCase):
         self.assertEqual(streaks({1994: True, 1995: True}, 1995, 1995), Streak(1, 1))
 
     def test_board_text(self):
-        self.assertEqual(board_text({"I": Streak(6, 6), "L": Streak(6, 6)}), "I: 🔥6 🏆6 · L: 🔥6 🏆6")
+        self.assertEqual(board_text({"I": Streak(6, 6), "L": Streak(6, 6)}), "𝗜 🔥6 🏆6 ┃ 𝗟 🔥6 🏆6")
 
 
 if __name__ == "__main__":

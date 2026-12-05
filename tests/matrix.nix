@@ -411,10 +411,10 @@ pkgs.testers.runNixOSTest {
                   "players": {f"@indegrowl:{server}": "I", f"@lunastixx:{server}": "L"}, "start_puzzle": today}
         laptop.succeed(f"install -m 0400 /dev/stdin /etc/matrix-test/wordle-bot.json <<< {shlex.quote(json.dumps(config))}")
         laptop.succeed("systemctl start wordle-bot.service")
-        wait_board(tok_i, wroom, "I: 🔥1 🏆1 · L: 🔥0 🏆0")
+        wait_board(tok_i, wroom, "𝗜 🔥1 🏆1 ┃ 𝗟 🔥0 🏆0")
 
         send(tok_l, wroom, {"msgtype": "m.text", "body": share("X")})
-        wait_board(tok_i, wroom, "I: 🔥1 🏆1 · L: 🔥1 🏆0")
+        wait_board(tok_i, wroom, "𝗜 🔥1 🏆1 ┃ 𝗟 🔥1 🏆0")
 
         # Not results: chat, and a reply quoting a result. The board stays as it is.
         send(tok_l, wroom, {"msgtype": "m.text", "body": "Wordle is fun"})
@@ -422,12 +422,12 @@ pkgs.testers.runNixOSTest {
         send(tok_l, wroom, {"msgtype": "m.text", "body": share(2),
                             "m.relates_to": {"m.in_reply_to": {"event_id": first}}})
         time.sleep(5)
-        assert board(tok_i, wroom) == "I: 🔥1 🏆1 · L: 🔥1 🏆0"
+        assert board(tok_i, wroom) == "𝗜 🔥1 🏆1 ┃ 𝗟 🔥1 🏆0"
 
         # A restart rebuilds from the room: still one board, same text, one bot session.
         laptop.succeed("systemctl restart wordle-bot.service")
         time.sleep(10)
-        wait_board(tok_i, wroom, "I: 🔥1 🏆1 · L: 🔥1 🏆0")
+        wait_board(tok_i, wroom, "𝗜 🔥1 🏆1 ┃ 𝗟 🔥1 🏆0")
         assert len(bot_originals(tok_i, wroom)) == 1, bot_originals(tok_i, wroom)
         n = laptop.succeed("runuser -u postgres -- psql -tA -d matrix-authentication-service -c "
                            "\"SELECT count(*) FROM compat_sessions s JOIN users u USING (user_id) "

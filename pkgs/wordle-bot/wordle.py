@@ -93,6 +93,11 @@ def streaks(won_by_puzzle: dict[int, bool], today: int, start: int) -> Streak:
     return Streak(played, wins)
 
 
+def _bold(label: str) -> str:
+    """Mathematical sans-serif bold capitals (𝗜, 𝗟): bold in plain text, so in the pinned banner too."""
+    return "".join(chr(0x1D5D4 + ord(c) - ord("A")) if "A" <= c <= "Z" else c for c in label)
+
+
 def board_text(by_label: dict[str, Streak]) -> str:
-    return " · ".join(f"{label}: 🔥{by_label[label].streak} 🏆{by_label[label].win_streak}"
+    return " ┃ ".join(f"{_bold(label)} 🔥{by_label[label].streak} 🏆{by_label[label].win_streak}"
                       for label in ("I", "L"))

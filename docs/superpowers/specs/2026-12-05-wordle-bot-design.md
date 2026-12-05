@@ -29,10 +29,10 @@ The owner (inde, `@indegrowl`) and Bhavana (luna, `@lunastixx`) play the daily W
 The pinned message is exactly one line, no title, so the Element X banner is readable:
 
 ```
-I: 🔥6 🏆6 · L: 🔥6 🏆6
+𝗜 🔥6 🏆6 ┃ 𝗟 🔥6 🏆6
 ```
 
-`I` = inde (`@indegrowl`), `L` = luna (`@lunastixx`). 🔥 = Streak, 🏆 = WinStreak.
+`𝗜` = inde (`@indegrowl`), `𝗟` = luna (`@lunastixx`), in Unicode sans-serif bold so they stand out in the plain-text banner; ` ┃ ` between them. **(owner, 2026-12-05, option D)** 🔥 = Streak, 🏆 = WinStreak.
 
 **Tested 2026-12-05 in a throwaway room (#test):** a message sent through the client API, pinned via `m.room.pinned_events`, then edited with `m.replace`: Element X's pinned banner shows the edited text. So the bot edits one message in place; no re-posting.
 
