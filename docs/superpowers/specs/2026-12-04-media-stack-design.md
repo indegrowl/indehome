@@ -74,7 +74,7 @@ A fresh media stack on indehome that finds, downloads and serves movies, shows a
 |---|---|---|
 | **1. Media storage + own Google OAuth client** | Capped image, folder layout, shared group; backups switched to the owner's own Google Cloud OAuth client with full Drive access (below) | folders exist with the right owners; the cap holds; hardlinks work; a backup through the new client adds a snapshot to the existing store |
 | **2. Surfshark + qBittorrent** | VPN-Confinement namespace with Surfshark's key from `secrets.yml`; qBittorrent inside it with its own password; web page on the LAN | qBittorrent's public IP is Surfshark's; with Surfshark down, nothing leaks |
-| **3. Prowlarr + FlareSolverr** | Both inside the VPN namespace; indexers declared, RuTracker included | an indexer search returns results through the VPN |
+| **3. Prowlarr + FlareSolverr** | Both inside the VPN namespace (until 2026-12-05: now on the host, see "Change: searching leaves the VPN"); indexers declared, RuTracker included | an indexer search returns results through the VPN |
 | **4. Radarr + Sonarr** (step 5 merged in, owner 2026-12-04) | Both apps, declared wiring (qBittorrent, Prowlarr, root folders) through the setup script, quality rules through Recyclarr, the VM test. Design below. | VM test passes; a freely licensed Blender film is hardlinked into `movies/` and a freely licensed episode into `tv/` |
 | **6. Jellyfin on the LAN** | Movies, Shows and Music libraries; owner's admin account; Quick Sync transcoding (UHD 620) | plays on a phone at home, transcoding on the GPU |
 | **7. Jellyfin on the internet** | Add `jellyfin.indegrowl.com` to the VPS's Caddy (set up in Matrix stage 1) | plays on mobile data over HTTPS |

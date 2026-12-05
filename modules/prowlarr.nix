@@ -183,7 +183,8 @@ in
       ];
     };
 
-    # Runs after every Prowlarr start (and restarts with it), reaching it at 127.0.0.1:9696. Root, to read /run/secrets; the system is read-only to it but its state dir.
+    # Runs after every Prowlarr start (and restarts with it), reaching it at 127.0.0.1:9696.
+    # Root, to read /run/secrets; the system is read-only to it but its state dir.
     systemd.services.prowlarr-setup = {
       description = "Apply the declared Prowlarr setup (login, proxy, indexers, applications)";
       after = [ "prowlarr.service" ];
