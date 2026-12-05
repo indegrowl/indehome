@@ -456,6 +456,13 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 
 **Done when (on the laptop):** `resolvectl` shows DNS-over-TLS to the declared servers and `1337x.to` resolves to Cloudflare, not Excitel; Prowlarr's indexer tests pass for EZTV and RuTracker (login included); a search returns results from them; Radarr and Sonarr still see the indexers; qBittorrent's public IP is still Surfshark's.
 
+**Built and checked on the laptop (2026-12-05):**
+- `resolvectl`: DNS-over-TLS on, global servers Cloudflare (+ Quad9), no DNS on the Wi-Fi link; `1337x.to` resolves to Cloudflare (104.21.40.193), not Excitel's block page.
+- Prowlarr's "test all": **all six indexers pass, 1337x included** (the throwaway test's connection resets did not recur through Prowlarr's own requests). A "Breaking Bad" search: 1337x 80, The Pirate Bay 100, EZTV 55, RuTracker 50, YTS 6 results.
+- Radarr: 1337x, Nyaa, RuTracker, The Pirate Bay, YTS. Sonarr: 1337x, EZTV, Nyaa, RuTracker, The Pirate Bay. All point at `http://127.0.0.1:9696`, no duplicates. Sonarr's 1337x arrived on a second sync: the first ones overlapped during the switch (`UNIQUE constraint failed: Indexers.Name`), as the review predicted; it heals on the next sync.
+- Prowlarr and FlareSolverr run without a network namespace; FlareSolverr listens on 127.0.0.1:8191 only; qBittorrent is still in `surf`.
+- Before the deploy, DNS-over-TLS handshakes to 1.1.1.1, 1.0.0.1 and 9.9.9.9 verified from the laptop (review finding: strict DoT with no fallback means no DNS at all if port 853 were blocked, and the connectivity guard doesn't check DNS; LAN SSH by IP stays the way back).
+
 ## Step 9 addition: music upload to Drive (approved design, built in step 9)
 
 - **One-way mirror (owner)** of `/srv/music/library` to `Drive:/Music` with rclone (`rclone sync`), using the same Google client and token as the backup.
