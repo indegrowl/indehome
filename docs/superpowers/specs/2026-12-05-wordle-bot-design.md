@@ -1,6 +1,6 @@
 # Wordle bot: streaks pinned in the #wordle room
 
-Date: 2026-12-05 · Status: designed, not built
+Date: 2026-12-05 · Status: built and live (2026-12-05, main eb5ef16)
 
 Part of the Matrix work ([Matrix design](2026-12-04-matrix-design.md)). Items marked **(owner)** were decided by the owner; **(Claude's call)** are Claude's proposals, open to correction.
 
