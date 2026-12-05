@@ -17,13 +17,11 @@ for s in radarr sonarr radarr-setup sonarr-setup; do
   has systemd.services.$s.after media-layout.service
 done
 
-# On the host, not in surf; qBittorrent and Prowlarr still are.
-for s in radarr sonarr radarr-setup sonarr-setup; do
+# On the host, not in surf, like Prowlarr since 2026-12-05; only qBittorrent is in surf.
+for s in radarr sonarr radarr-setup sonarr-setup prowlarr prowlarr-setup; do
   chk systemd.services.$s.vpnConfinement.enable false
 done
-for s in qbittorrent prowlarr prowlarr-setup; do
-  chk systemd.services.$s.vpnConfinement.enable true
-done
+chk systemd.services.qbittorrent.vpnConfinement.enable true
 
 # Files: group media, group-writable.
 for a in radarr sonarr; do
@@ -31,11 +29,14 @@ for a in radarr sonarr; do
   chk systemd.services.$a.serviceConfig.UMask '"0002"'
 done
 
-# Web pages: home network and the namespace (Prowlarr) only; never the VPS tunnel.
+# Web pages: home network only; never the VPS tunnel.
 has networking.firewall.extraInputRules 'ip saddr 192.168.1.0/24 tcp dport { 7878, 8989 } accept'
-has networking.firewall.extraInputRules 'iifname \"surf-br\" ip saddr 192.168.15.1 tcp dport { 7878, 8989 } accept'
-# Prowlarr in surf may open connections to the apps on the host's bridge address, nothing else.
-chk vpnNamespaces.surf.allowedEgress '["192.168.15.5"]'
+# Prowlarr is on the host: nothing in surf reaches the host any more.
+hasnt networking.firewall.extraInputRules surf-br
+# Prowlarr's setup runs after the apps' setups (first start: apps ready before applications are added).
+has systemd.services.prowlarr-setup.after radarr-setup.service
+has systemd.services.prowlarr-setup.after sonarr-setup.service
+chk vpnNamespaces.surf.allowedEgress '[]'
 rules=$(nix eval --raw "$c.networking.firewall.extraInputRules" 2>/dev/null)
 if printf '%s\n' "$rules" | grep '10\.77' | grep -qE '7878|8989'; then echo "FAIL a rule opens 7878/8989 to 10.77"; r=1; else echo "ok   no 10.77 rule for 7878/8989"; fi
 hasnt networking.firewall.allowedTCPPorts 7878
@@ -177,7 +178,7 @@ for a in radarr sonarr; do
     '[["qBittorrent","QBittorrent",true,1,true,true,{"password":"/run/secrets/qbittorrent_password"}]]'
   dchk $a 'builtins.filter (n: builtins.match "(.*[Pp]assword.*|.*[Aa]pi[Kk]ey.*)" n != null) (builtins.attrNames (builtins.head d.downloadClients).fields)' '[]'
   # Last in each run: Prowlarr's indexer sync, over the bridge, its key only as a /run/secrets path.
-  dchk $a 'd.indexerSync' '{"apiKeyFile":"/run/secrets/prowlarr_api_key","url":"http://192.168.15.1:9696"}'
+  dchk $a 'd.indexerSync' '{"apiKeyFile":"/run/secrets/prowlarr_api_key","url":"http://127.0.0.1:9696"}'
   dchk $a 'd.mediaManagement.copyUsingHardlinks && !d.mediaManagement.importExtraFiles && !d.mediaManagement.setPermissionsLinux && d.mediaManagement.recycleBin == "" && d.mediaManagement.minimumFreeSpaceWhenImporting == 10240 && d.mediaManagement.downloadPropersAndRepacks == "doNotPrefer"' 'true'
 done
 dchk radarr '(builtins.head d.downloadClients).fields' '{"host":"192.168.15.1","movieCategory":"movies","port":8080,"useSsl":false,"username":"admin"}'
@@ -194,7 +195,7 @@ dchk sonarr 'd.naming' '{"renameEpisodes":true,"seasonFolderFormat":"Season {sea
 # Prowlarr: its setup still renders only Prowlarr, now with both applications (full sync).
 pchk() { v=$(nix eval --json "$c.systemd.services.prowlarr-setup.restartTriggers" --apply "l: let all = builtins.fromJSON (builtins.readFile (builtins.head l)); d = all.prowlarr; in $1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   prowlarr declaration: $1"; else echo "FAIL prowlarr declaration: $1 = $v (want $2)"; r=1; fi; }
 pchk 'builtins.attrNames all' '["prowlarr"]'
-pchk 'd.applications' '[{"fields":{"baseUrl":"http://192.168.15.5:7878","prowlarrUrl":"http://192.168.15.1:9696"},"implementation":"Radarr","name":"Radarr","secretFields":{"apiKey":"/run/secrets/radarr_api_key"},"syncLevel":"fullSync","tags":[]},{"fields":{"baseUrl":"http://192.168.15.5:8989","prowlarrUrl":"http://192.168.15.1:9696"},"implementation":"Sonarr","name":"Sonarr","secretFields":{"apiKey":"/run/secrets/sonarr_api_key"},"syncLevel":"fullSync","tags":[]}]'
+pchk 'd.applications' '[{"fields":{"baseUrl":"http://127.0.0.1:7878","prowlarrUrl":"http://127.0.0.1:9696"},"implementation":"Radarr","name":"Radarr","secretFields":{"apiKey":"/run/secrets/radarr_api_key"},"syncLevel":"fullSync","tags":[]},{"fields":{"baseUrl":"http://127.0.0.1:8989","prowlarrUrl":"http://127.0.0.1:9696"},"implementation":"Sonarr","name":"Sonarr","secretFields":{"apiKey":"/run/secrets/sonarr_api_key"},"syncLevel":"fullSync","tags":[]}]'
 
 chk services.restic.backups.drive.paths '["/home","/var/lib"]'
 exit $r

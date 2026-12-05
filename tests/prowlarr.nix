@@ -1,8 +1,9 @@
-# VM test: Prowlarr and FlareSolverr run inside the `surf` namespace (fake Surfshark and clients
-# from tests/surf-fixture.nix), prowlarr-setup.service applies the declared login, FlareSolverr
+# VM test: Prowlarr and FlareSolverr run on the host, not in the `surf` namespace (the fake
+# Surfshark and clients from tests/surf-fixture.nix are still there: the namespace is up, and
+# nothing of theirs is in it). prowlarr-setup.service applies the declared login, FlareSolverr
 # proxy and indexers through Prowlarr's real API, a second run changes nothing, and an indexer
-# added by hand survives. The web page answers the LAN only, FlareSolverr only the namespace, the
-# kill switch holds, and no test secret reaches the journal.
+# added by hand survives. The web page answers the LAN only, FlareSolverr only 127.0.0.1, and no
+# test secret reaches the journal. (qBittorrent's kill switch is tests/qbittorrent-vpn.nix.)
 #
 # The VM has no internet, so Prowlarr can't download its indexer definitions: the five Cardigann
 # ones come from a pinned Prowlarr/Indexers checkout and are copied into Definitions/Custom by a
@@ -71,7 +72,7 @@ pkgs.testers.runNixOSTest {
     from datetime import timedelta
 
     KEY = "0123456789abcdef0123456789abcdef"
-    API = "http://192.168.15.1:9696/api/v1"
+    API = "http://127.0.0.1:9696/api/v1"
     DB = "/var/lib/private/prowlarr/prowlarr.db"
 
     def get(path):
@@ -102,10 +103,11 @@ pkgs.testers.runNixOSTest {
     vpn.wait_for_unit("dnsmasq.service")
     laptop.wait_for_unit("surf.service")
 
-    with subtest("both services run inside surf"):
+    with subtest("both services run on the host, not in surf"):
         for s in ["prowlarr", "flaresolverr"]:
             laptop.wait_for_unit(f"{s}.service")
-            laptop.succeed(f"ip netns pids surf | grep -qx $(systemctl show -p MainPID --value {s}.service)")
+            laptop.succeed(f"pid=$(systemctl show -p MainPID --value {s}.service); test \"$pid\" != 0 && ! ip netns pids surf | grep -qx \"$pid\"")
+            laptop.succeed(f"test \"$(readlink /proc/$(systemctl show -p MainPID --value {s}.service)/ns/net)\" = \"$(readlink /proc/1/ns/net)\"")
 
     with subtest("setup ran and applied the declaration"):
         setup_finished()
@@ -199,31 +201,26 @@ pkgs.testers.runNixOSTest {
         lan.fail("grep -q ProwlarrAuth /tmp/jar2")
         lan.fail("curl -sf http://192.168.1.5:9696/api/v1/system/status")
 
-    with subtest("web page LAN-only, FlareSolverr not exposed"):
+    with subtest("web page LAN-only, FlareSolverr on 127.0.0.1 only"):
         lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:9696/ping", timeout=timedelta(seconds=60))
         outside.fail("curl -sf --max-time 5 http://192.168.2.5:9696/ping")
+        # The page is not reachable from the VPS tunnel's address either (10.77.0.1 is not in the rule).
+        laptop.succeed("nft list ruleset | grep -F 'tcp dport 9696 accept' | grep -qF '192.168.1.0/24'")
+        laptop.fail("nft list ruleset | grep -F 'dport 9696' | grep -F '10.77'")
+        laptop.succeed("curl -sf --max-time 5 http://127.0.0.1:8191/ | grep -q FlareSolverr")
+        # Listening on loopback only, and not reachable from the LAN or the other subnet.
+        laptop.succeed("ss -Hltn 'sport = :8191' | grep -qF '127.0.0.1:8191'")
+        laptop.fail("ss -Hltn 'sport = :8191' | grep -vF '127.0.0.1:8191'")
         lan.fail("curl -sf --max-time 5 http://192.168.1.5:8191/")
-        laptop.fail("curl -sf --max-time 5 http://127.0.0.1:8191/")
-        laptop.succeed("ip netns exec surf curl -sf --max-time 5 http://127.0.0.1:8191/ | grep -q FlareSolverr")
+        outside.fail("curl -sf --max-time 5 http://192.168.2.5:8191/")
+        # Nothing of Prowlarr's is mapped into the namespace.
+        laptop.fail("ip netns exec surf ss -Hltn | grep -qE ':(9696|8191)'")
 
-    with subtest("kill switch: no way out with the tunnel blocked"):
-        laptop.succeed("in-surf curl -sf --max-time 5 http://whatsmyip.test | grep -qx 10.14.0.2")
-        laptop.succeed("nft add table inet killtest; nft add chain inet killtest out '{ type filter hook output priority 0; }'; nft add rule inet killtest out udp dport 51820 drop")
-        laptop.fail("in-surf curl -sf --max-time 5 http://whatsmyip.test")
-        laptop.fail("ip netns exec surf curl -sf --max-time 5 http://192.168.1.20")
-        laptop.succeed("nft delete table inet killtest")
-        laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=timedelta(seconds=60))
-
-    with subtest("restarting surf brings both back and setup runs again"):
-        since = laptop.succeed("date +%s").strip()
+    with subtest("restarting surf leaves both running"):
         laptop.succeed("systemctl restart surf.service")
-        lan.wait_until_succeeds("curl -sf --max-time 5 http://192.168.1.5:9696/ping", timeout=timedelta(seconds=120))
-        laptop.wait_for_unit("flaresolverr.service")
-        laptop.wait_until_succeeds(f"journalctl -u prowlarr-setup.service --since @{since} | grep -q unchanged", timeout=timedelta(seconds=180))
-        setup_finished()
-        out = last_run()
-        assert "unchanged" in out and "changed:" not in out, out
-        laptop.wait_until_succeeds("ip netns exec surf curl -sf --max-time 5 http://127.0.0.1:8191/ | grep -q FlareSolverr", timeout=timedelta(seconds=60))
+        lan.succeed("curl -sf --max-time 5 http://192.168.1.5:9696/ping")
+        laptop.succeed("systemctl is-active prowlarr.service flaresolverr.service")
+        laptop.succeed("curl -sf --max-time 5 http://127.0.0.1:8191/ | grep -q FlareSolverr")
 
     with subtest("no secret in the journal"):
         laptop.fail("journalctl -b | grep -qE 'test-pass|ru-pass|0123456789abcdef0123456789abcdef'")

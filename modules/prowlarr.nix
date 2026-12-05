@@ -1,9 +1,11 @@
-# Prowlarr (indexer manager) and FlareSolverr (gets past Cloudflare checks for it), both inside the
-# `surf` namespace (modules/surfshark.nix): every search leaves through Surfshark only.
-# Web page at http://192.168.1.5:9696 (host port 9696 -> namespace 9696), home network and the
-# namespace bridge (192.168.15.5: Radarr/Sonarr on the host reach it at 192.168.15.1:9696) only.
-# FlareSolverr listens on 8191 inside the namespace and is not mapped: only Prowlarr reaches it,
-# at http://127.0.0.1:8191/.
+# Prowlarr (indexer manager) and FlareSolverr (gets past Cloudflare checks for it), on the host
+# like Radarr and Sonarr, not in the `surf` namespace (modules/surfshark.nix). They used to run
+# inside it, but Cloudflare showed its check to every Surfshark address and FlareSolverr timed out
+# (spec, "Change: searching leaves the VPN", 2026-12-05). Searches now leave through the home
+# connection, with names resolved over encrypted DNS (modules/network.nix). Only qBittorrent
+# stays in surf: downloads never use the home connection.
+# Web page at http://192.168.1.5:9696, home network only (never from the VPS tunnel).
+# FlareSolverr listens on 127.0.0.1:8191 only: just Prowlarr reaches it.
 #
 # Prowlarr keeps indexers, tags, proxies and its login in its own database, which Nix can't
 # template. So prowlarr-setup.service (pkgs/arr-setup.py) runs after every Prowlarr start and
@@ -97,24 +99,18 @@ in
       port = 8191;
     };
 
-    # As qBittorrent (modules/qbittorrent.nix): VPN-Confinement binds both to surf.service, so they
-    # stop with it, and surf starts them again once it is up (keeps surf's 30 s retry delay).
-    systemd.services.surf.serviceConfig.ExecStartPost = [
-      "-${config.systemd.package}/bin/systemctl start --no-block prowlarr.service flaresolverr.service"
-    ];
-
-    systemd.services.prowlarr = {
-      vpnConfinement = { enable = true; vpnNamespace = "surf"; };
-      serviceConfig.MemoryMax = "768M";
-    };
+    systemd.services.prowlarr.serviceConfig.MemoryMax = "768M";
     systemd.services.flaresolverr = {
-      vpnConfinement = { enable = true; vpnNamespace = "surf"; };
+      # Loopback only (FlareSolverr listens on every address by default).
+      environment.HOST = "127.0.0.1";
       serviceConfig.MemoryMax = "1G";
     };
 
-    vpnNamespaces.surf.portMappings = [{ from = port; to = port; }];
-    # The bridge address: Radarr and Sonarr on the host (steps 4/5).
-    indehome.surfshark.allowedIngress = [ "192.168.15.5" ];
+    # The web page, from the home network only (like Radarr and Sonarr). Not in allowedTCPPorts,
+    # which would open it to every source, the VPS tunnel included.
+    networking.firewall.extraInputRules = ''
+      ip saddr 192.168.1.0/24 tcp dport ${toString port} accept
+    '';
 
     indehome.arrSetup.declaration.prowlarr = {
       url = "http://127.0.0.1:${toString port}";
@@ -187,14 +183,12 @@ in
       ];
     };
 
-    # Runs after every Prowlarr start (and restarts with it), inside the namespace to reach
-    # 127.0.0.1:9696. Root, to read /run/secrets; the system is read-only to it but its state dir.
+    # Runs after every Prowlarr start (and restarts with it), reaching it at 127.0.0.1:9696. Root, to read /run/secrets; the system is read-only to it but its state dir.
     systemd.services.prowlarr-setup = {
       description = "Apply the declared Prowlarr setup (login, proxy, indexers, applications)";
       after = [ "prowlarr.service" ];
       partOf = [ "prowlarr.service" ];
       wantedBy = [ "prowlarr.service" ];
-      vpnConfinement = { enable = true; vpnNamespace = "surf"; };
       # A deploy that changes the declaration (or arr-setup.py) re-runs it: switch-to-configuration
       # restarts only active units, hence RemainAfterExit.
       restartTriggers = [ declaration ];
@@ -209,8 +203,7 @@ in
         ExecStart = "${pkgs.python3}/bin/python3 ${../pkgs/arr-setup.py} ${declaration}";
         StateDirectory = "arr-setup";
         StateDirectoryMode = "0700";
-        # Root only to read /run/secrets (root-owned, 0400), with no capabilities: inside surf,
-        # CAP_NET_ADMIN could otherwise change the namespace's kill switch.
+        # Root only to read /run/secrets (root-owned, 0400), with no capabilities.
         CapabilityBoundingSet = "";
         ProtectSystem = "strict";
         ProtectHome = true;

@@ -1,8 +1,9 @@
-# VM test: Radarr and Sonarr on the host (modules/arr.nix), with Prowlarr and qBittorrent inside
-# the `surf` namespace (fake Surfshark and clients from tests/surf-fixture.nix). Checks: the three
+# VM test: Radarr, Sonarr and Prowlarr on the host (modules/arr.nix, modules/prowlarr.nix), with
+# qBittorrent alone inside the `surf` namespace (fake Surfshark and clients from
+# tests/surf-fixture.nix). Checks: the three
 # setups apply their declarations through the real APIs and a second run changes nothing; each
 # app's qBittorrent client passes the app's own test against the real qBittorrent; Prowlarr's two
-# applications reach the apps from inside surf and the apps call Prowlarr back (the indexers
+# applications reach the apps over 127.0.0.1 and the apps call Prowlarr back (the indexers
 # themselves can't be saved offline: checked on the laptop), also when prowlarr-setup ran while
 # the apps were down, after which each app's setup makes Prowlarr start an indexer sync; Recyclarr builds the declared profiles from a pinned TRaSH Guides checkout, a failed sync
 # leaves the apps and setups alone, and Radarr's profile language ends up Any even when the
@@ -147,7 +148,7 @@ pkgs.testers.runNixOSTest {
     from datetime import timedelta
 
     KEYS = {"prowlarr": "${prowlarrKey}", "radarr": "${radarrKey}", "sonarr": "${sonarrKey}"}
-    URLS = {"prowlarr": "http://192.168.15.1:9696/api/v1", "radarr": "http://127.0.0.1:7878/api/v3", "sonarr": "http://127.0.0.1:8989/api/v3"}
+    URLS = {"prowlarr": "http://127.0.0.1:9696/api/v1", "radarr": "http://127.0.0.1:7878/api/v3", "sonarr": "http://127.0.0.1:8989/api/v3"}
     PORTS = {"radarr": 7878, "sonarr": 8989}
 
     def api(app, path, method="GET", body=None):
@@ -258,25 +259,25 @@ pkgs.testers.runNixOSTest {
             assert a["syncLevel"] == "fullSync", (name, a["syncLevel"])
             f = fields(a)
             port = 7878 if name == "Radarr" else 8989
-            assert (f["prowlarrUrl"], f["baseUrl"]) == ("http://192.168.15.1:9696", f"http://192.168.15.5:{port}"), f
+            assert (f["prowlarrUrl"], f["baseUrl"]) == ("http://127.0.0.1:9696", f"http://127.0.0.1:{port}"), f
         return apps
 
     with subtest("prowlarr applications"):
         apps = check_applications()
-        # Prowlarr's own test: from inside surf, it reaches each app at its baseUrl with its key
+        # Prowlarr's own test: it reaches each app at its baseUrl with its key
         # (the masked key is taken from Prowlarr's database).
         for a in apps.values():
             api("prowlarr", "/applications/test", "POST", a)
         # Enabling fullSync (prowlarr-setup, at boot) made Prowlarr add its indexers to each app,
         # and each app then tested them through Prowlarr's Torznab endpoint at prowlarrUrl: both
-        # directions work. The VM has no internet in surf, so every indexer fails in Prowlarr and
+        # directions work. The VM has no internet, so every indexer fails in Prowlarr and
         # the app refuses to save it (its own connection test, which forceSave doesn't skip).
         # Prowlarr then backs off from the failing applications, so a new ApplicationIndexerSync
         # does nothing for a while. The indexers appearing in the apps is checked on the laptop
         # (Task 4).
         for app in ["Radarr", "Sonarr"]:
-            laptop.succeed(f"journalctl -b -o cat -t {app} | grep -qE 'GET\\] http://192\\.168\\.15\\.1:9696/[0-9]+/api'")
-        laptop.fail("journalctl -b -o cat -t Prowlarr | grep -F 192.168.15.5 | grep -qE '401|Unauthorized|timed out|refused'")
+            laptop.succeed(f"journalctl -b -o cat -t {app} | grep -qE 'GET\\] http://127\\.0\\.0\\.1:9696/[0-9]+/api'")
+        laptop.fail("journalctl -b -o cat -t Prowlarr | grep -E '127\\.0\\.0\\.1:(7878|8989)' | grep -qE '401|Unauthorized|timed out|refused'")
 
     with subtest("prowlarr-setup before the apps"):
         # A fresh install: Sonarr's application doesn't exist yet and both apps are down.
@@ -474,17 +475,16 @@ pkgs.testers.runNixOSTest {
             lan.fail(f"grep -q {cookie} /tmp/jar2")
             lan.fail(f"curl -sf http://192.168.1.5:{port}/api/v3/system/status")
 
-    with subtest("kill switch holds with the apps' exemption"):
+    with subtest("kill switch holds, and surf has no way back to the host"):
         laptop.succeed("in-surf curl -sf --max-time 5 http://whatsmyip.test | grep -qx 10.14.0.2")
+        # Nothing in the namespace may open a connection to the host's bridge address (Prowlarr,
+        # which needed it, is on the host now): not the apps' ports, not SSH.
+        for port in ["22", "7878", "8989", "9696", "9999"]:
+            laptop.fail(f"ip netns exec surf curl -s --max-time 5 -o /dev/null http://192.168.15.5:{port}/")
         laptop.succeed("nft add table inet killtest; nft add chain inet killtest out '{ type filter hook output priority 0; }'; nft add rule inet killtest out udp dport 51820 drop")
         laptop.fail("in-surf curl -sf --max-time 5 http://whatsmyip.test")
         laptop.fail("ip netns exec surf curl -sf --max-time 5 http://192.168.1.20")
-        # The exemption (allowedEgress) is the host's bridge address, and only its opened ports.
-        laptop.fail("ip netns exec surf curl -s --max-time 5 -o /dev/null http://192.168.15.5:22")
-        laptop.fail("ip netns exec surf curl -s --max-time 5 -o /dev/null http://192.168.15.5:9999")
         laptop.fail("ip netns exec surf curl -s --max-time 5 -o /dev/null http://192.168.1.5:7878/ping")
-        for port in PORTS.values():
-            laptop.succeed(f"ip netns exec surf curl -sf --max-time 5 http://192.168.15.5:{port}/ping")
         laptop.succeed("nft delete table inet killtest")
         laptop.wait_until_succeeds("in-surf curl -sf --max-time 5 http://whatsmyip.test", timeout=timedelta(seconds=60))
 

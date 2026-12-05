@@ -1,6 +1,8 @@
 # qBittorrent inside the `surf` namespace (modules/surfshark.nix): its only way out is Surfshark.
 # Web UI at http://192.168.1.5:8080 (host port 8080 -> namespace 8080), home network and the
-# namespace bridge (192.168.15.5, for host apps later) only. Peers on 51413 TCP+UDP over the tunnel.
+# namespace bridge (192.168.15.5: Radarr and Sonarr on the host reach it at 192.168.15.1:8080)
+# only. Peers on 51413 TCP+UDP over the tunnel. It is the only service left in the namespace:
+# Prowlarr and FlareSolverr run on the host.
 #
 # Settings are declared here, and every start rewrites qBittorrent.conf from them: anything
 # changed in the web page is undone at the next start. The login is `admin` with the owner's
@@ -128,7 +130,7 @@ in
       vpn.allowedTCPPorts = [ qbt.torrentingPort ];
       vpn.allowedUDPPorts = [ qbt.torrentingPort ];
     };
-    # The bridge address: host apps (Radarr, Sonarr) reach the web UI through it later.
+    # The bridge address: Radarr and Sonarr on the host reach the web UI through it.
     indehome.surfshark.allowedIngress = [ "192.168.15.5" ];
 
     sops.secrets.qbittorrent_password_pbkdf2.restartUnits = [ "qbittorrent.service" ];

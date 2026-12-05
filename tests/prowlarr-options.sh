@@ -4,18 +4,26 @@ r=0
 chk() { v=$(nix eval --json "$c.$1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1 = $v (want $2)"; r=1; fi; }
 hasnt() { v=$(nix eval --json "$c.$1" 2>/dev/null) || { echo "FAIL $1 MISSING"; r=1; return; }; if printf '%s' "$v" | grep -qF "$2"; then echo "FAIL $1 has $2"; r=1; else echo "ok   $1 lacks $2"; fi; }
 has() { if nix eval --json "$c.$1" 2>/dev/null | grep -qF "$2"; then echo "ok   $1 has $2"; else echo "FAIL $1 lacks $2"; r=1; fi; }
+# On the host, not in surf (the spec's "searching leaves the VPN").
 for s in prowlarr flaresolverr prowlarr-setup; do
-  chk systemd.services.$s.vpnConfinement.enable true
-  chk systemd.services.$s.vpnConfinement.vpnNamespace '"surf"'
+  chk systemd.services.$s.vpnConfinement.enable false
 done
 chk systemd.services.prowlarr.serviceConfig.MemoryMax '"768M"'
 chk systemd.services.flaresolverr.serviceConfig.MemoryMax '"1G"'
 hasnt systemd.services.prowlarr.wantedBy surf.service  # would skip surf's 30 s retry delay
 hasnt systemd.services.flaresolverr.wantedBy surf.service
-has systemd.services.surf.serviceConfig.ExecStartPost 'start --no-block prowlarr.service flaresolverr.service'
-# Only the web page is mapped; FlareSolverr stays inside the namespace.
-has vpnNamespaces.surf.portMappings '{"from":9696,"protocol":"tcp","to":9696}'
+hasnt systemd.services.surf.serviceConfig.ExecStartPost prowlarr.service
+hasnt systemd.services.surf.serviceConfig.ExecStartPost flaresolverr.service
+has systemd.services.surf.serviceConfig.ExecStartPost 'start --no-block qbittorrent.service'
+# Only qBittorrent's web UI is mapped into the namespace.
+hasnt vpnNamespaces.surf.portMappings 9696
 hasnt vpnNamespaces.surf.portMappings 8191
+# The web page: home network only, never the VPS tunnel. FlareSolverr: loopback only.
+has networking.firewall.extraInputRules 'ip saddr 192.168.1.0/24 tcp dport 9696 accept'
+rules=$(nix eval --raw "$c.networking.firewall.extraInputRules" 2>/dev/null)
+if printf '%s\n' "$rules" | grep '10\.77' | grep -qE '9696|8191'; then echo "FAIL a rule opens 9696/8191 to 10.77"; r=1; else echo "ok   no 10.77 rule for 9696/8191"; fi
+if printf '%s\n' "$rules" | grep -q 8191; then echo "FAIL a rule opens 8191"; r=1; else echo "ok   no rule opens 8191"; fi
+chk systemd.services.flaresolverr.environment.HOST '"127.0.0.1"'
 has vpnNamespaces.surf.allowedIngress '"192.168.15.5"'
 hasnt vpnNamespaces.surf.allowedIngress '10.77'
 hasnt networking.firewall.allowedTCPPorts 9696

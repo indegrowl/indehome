@@ -25,8 +25,9 @@
 # DNATed connection ("allow port forward") before reaching them. A drop in any forward chain is
 # final, so this table's verdict holds whatever the NixOS chain says.
 #
-# allowedEgress 192.168.15.5: the namespace may open connections to the host's bridge address;
-# the host firewall accepts only 7878/8989 from it (modules/arr.nix).
+# allowedIngress 192.168.15.5: the host reaches qBittorrent's web UI over the bridge
+# (modules/qbittorrent.nix). Nothing in the namespace needs to reach the host (Prowlarr and
+# FlareSolverr run on the host since 2026-12-05).
 { config, lib, pkgs, inputs, ... }:
 let
   cfg = config.indehome.surfshark;

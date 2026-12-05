@@ -1,9 +1,9 @@
 # Radarr (movies) and Sonarr (shows), on the host, not in the `surf` namespace: their own traffic
 # is metadata lookups and Recyclarr's fetch of the TRaSH Guides, never a search or a download.
-# Searching (Prowlarr) and downloading (qBittorrent) stay inside surf; the apps reach them over
-# the namespace bridge at 192.168.15.1 (the host is 192.168.15.5 there, in allowedIngress).
-# Web pages at http://192.168.1.5:7878 and :8989, home network only, plus the namespace (Prowlarr
-# pushes its indexers to them). Never from the VPS tunnel.
+# Prowlarr (searching) is on the host too (modules/prowlarr.nix), so the three talk over
+# 127.0.0.1. Only downloading (qBittorrent) stays inside surf; the apps reach it over the
+# namespace bridge at 192.168.15.1 (the host is 192.168.15.5 there, in allowedIngress).
+# Web pages at http://192.168.1.5:7878 and :8989, home network only. Never from the VPS tunnel.
 #
 # Like Prowlarr (modules/prowlarr.nix), the apps keep their settings in a database Nix can't
 # template. radarr-setup.service and sonarr-setup.service (pkgs/arr-setup.py) run after every app
@@ -12,7 +12,7 @@
 # naming. Each renders only its own app and keeps its own state file, so the three setups never
 # race on one file. Prowlarr's part gains the two "applications" (full sync), so its indexers
 # appear in both apps. Each app's setup ends by asking Prowlarr for a sync (ApplicationIndexerSync
-# at 192.168.15.1:9696): on the first deploy Prowlarr adds the applications while the apps are
+# at 127.0.0.1:9696): on the first deploy Prowlarr adds the applications while the apps are
 # still migrating, its sync on add fails and it would back off for hours. Prowlarr unreachable
 # fails the setup like any other item (retried every 30 s).
 #
@@ -162,10 +162,9 @@ let
         inherit (a) naming;
         # Last in each run: Prowlarr's ApplicationIndexerSync, so the indexers reach the app even
         # when Prowlarr's sync on add failed (first deploy: the app was still migrating) and
-        # Prowlarr backed off. The host reaches Prowlarr over the bridge (192.168.15.5 is in surf's
-        # allowedIngress).
+        # Prowlarr backed off. Prowlarr is on the host.
         indexerSync = {
-          url = "http://192.168.15.1:${toString prowlarrPort}";
+          url = "http://127.0.0.1:${toString prowlarrPort}";
           apiKeyFile = config.indehome.prowlarr.apiKeyFile;
         };
       } // a.extra;
@@ -438,22 +437,23 @@ in
         implementation = a.title;
         syncLevel = "fullSync";
         fields = {
-          prowlarrUrl = "http://192.168.15.1:${toString prowlarrPort}";
-          baseUrl = "http://192.168.15.5:${toString a.port}";
+          prowlarrUrl = "http://127.0.0.1:${toString prowlarrPort}";
+          baseUrl = "http://127.0.0.1:${toString a.port}";
         };
         secretFields.apiKey = config.indehome.${name}.apiKeyFile;
         tags = [ ];
       }) apps;
 
-      # Prowlarr (in surf) pushes its indexers to the apps at the bridge address. The namespace's
-      # kill switch drops every new connection out of the veth except to allowedEgress (nothing
-      # else is exempted, and traffic to the host's own address is not masqueraded: the firewall
-      # rule below still sees 192.168.15.1).
-      vpnNamespaces.surf.allowedEgress = [ "192.168.15.5" ];
+      # Prowlarr is on the host and pushes its indexers to the apps over 127.0.0.1, so the surf
+      # namespace needs no way back to the host.
 
+      # Prowlarr no longer waits for surf, so on a fresh start it is up before the apps have
+      # finished migrating. Adding the applications then fails, and Prowlarr backs off from
+      # them for hours. Ordering its setup after the apps' own setups (which wait for the apps)
+      # makes the apps ready first; the apps' final sync still covers the other order.
+      systemd.services.prowlarr-setup.after = [ "radarr-setup.service" "sonarr-setup.service" ];
       networking.firewall.extraInputRules = ''
         ip saddr 192.168.1.0/24 tcp dport { 7878, 8989 } accept
-        iifname "surf-br" ip saddr 192.168.15.1 tcp dport { 7878, 8989 } accept
       '';
 
       # Recyclarr 8 (guide-backed profiles): a profile `trash_id` brings the guide's qualities, its
