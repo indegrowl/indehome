@@ -73,6 +73,14 @@
             python3 -m unittest discover -s tests/matrix-import -v
             touch $out
           '';
+        wordle-bot-unit = pkgs.runCommand "wordle-bot-unit-tests"
+          { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            mkdir pkgs tests
+            cp -r ${./pkgs/wordle-bot} pkgs/wordle-bot
+            cp -r ${./tests/wordle-bot} tests/wordle-bot
+            python3 -m unittest discover -s tests/wordle-bot -v
+            touch $out
+          '';
         matrix-accounts = pkgs.runCommand "matrix-accounts-shellcheck"
           { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
             shellcheck ${./pkgs/matrix-accounts.sh}
