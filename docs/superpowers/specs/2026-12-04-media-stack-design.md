@@ -298,7 +298,7 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 - Where the pinned Cardigann definitions for the VM test come from (a fixed commit of Prowlarr/Indexers through `fetchFromGitHub`, or another pin).
 - Whether Prowlarr's or FlareSolverr's NixOS hardening needs adjusting inside the namespace.
 
-## Step 4: Radarr + Sonarr (designed 2026-12-04, step 5 merged in)
+## Step 4: Radarr + Sonarr (designed 2026-12-04, step 5 merged in; built 2026-12-05)
 
 **Intent:** the owner adds a movie or a show and it arrives in `movies/` or `tv/`, in the original language, at good 1080p quality, without anything set up by hand. Like step 3, all of it is declared in the repo, so a new laptop gets it from a deploy. The two apps are built as one step because their setup is nearly the same (owner: "not much difference between them").
 
@@ -405,6 +405,22 @@ The exact qBittorrent config keys (5.3 names); whether VPN-Confinement needs any
 3. **Radarr:** adding *Sintel* (Blender, freely licensed) downloads it through qBittorrent. It's imported into `movies/Sintel (2010)/` as a hardlink (same inode as the copy in `/srv/media/downloads`: flat, the categories are labels only), and the torrent keeps seeding.
 4. **Sonarr:** adding *Pioneer One* (a Creative Commons series) downloads nothing. Monitoring one episode and searching imports it into `tv/` as a hardlink.
 5. Deleting a test file by hand unmonitors it, and nothing is downloaded again.
+
+### Built and checked on the laptop (2026-12-05)
+1. **Logins:** Radarr and Sonarr open from the desktop with the `admin` login; through the VPS tunnel they don't answer.
+2. **Setups and Recyclarr:** both setups printed `unchanged` on a second run. Recyclarr's sync succeeded; after the profiles change, `recyclarr-on-change` ran it on its own at the deploy. Read back from the apps: three profiles per app (Original, Hindi, English) with the scores, cutoffs, language formats (Hindi 26 in Radarr, 27 in Sonarr) and sizes in "Decided"; nothing 2160p allowed; Radarr's profile language Any; propers and repacks Do Not Prefer.
+3. **Radarr:** Sintel and The Odyssey (2026) downloaded through qBittorrent and were imported as hardlinks (same inode as the copy in `downloads/`, link count 2); the torrents keep seeding.
+4. **Sonarr:** Breaking Bad replaced Pioneer One as the test show (owner). Adding it grabbed nothing until the show itself was monitored (see below). Season 5 was grabbed, then removed with its files at the owner's word; season 4 is downloading. **Open:** its hardlink import into `tv/Breaking Bad/Season 4/`, checked when the download ends.
+5. **Deletion:** Sintel's imported file deleted by hand (2026-12-05); after a refresh Radarr recorded `movieFileDeleted`, unmonitored the film and queued nothing. The download copy stayed.
+- Indexers in the apps: Radarr has Nyaa, The Pirate Bay and YTS; Sonarr has Nyaa and The Pirate Bay. 1337x, EZTV and RuTracker still fail Cloudflare (step 3), a separate task.
+- Changes made during the build, review and first use:
+  - **A title's own monitor must be on.** Adding a show with "monitor: none" leaves the series unmonitored, and Sonarr then refuses every release of it ("Series is not monitored"), even for monitored episodes. Found from Sonarr's debug log. Switch the show's monitor on before searching (an interactive search skips the check).
+  - The Pirate Bay's test feed is its Movies/TV top-100 (`top100 = 1`): "All" held no TV, so Sonarr refused the indexer.
+  - Sonarr also accepts Bluray-1080p (owner), then the loosened rules and the language profiles (owner, 2026-12-05; "Decided").
+  - Recyclarr is a timer oneshot, which a deploy doesn't restart: `recyclarr-on-change` (restarted when its configuration or settings change) starts it.
+  - A season pack named "[S04 Four Complete]" parsed as an unknown series; grabbed by hand with an override.
+  - The live profiles were renamed by hand before the profiles deploy (Recyclarr can rename only one profile per shared preset in a sync), so the titles stayed put.
+- **Known follow-ups:** the hardlink check for Breaking Bad S04; Recyclarr only re-runs on a configuration change, not on a Recyclarr package update (the daily 05:00 run covers it); Sonarr's SD minimum sizes stay its defaults.
 
 ### Notes from the design review
 - **"Language: Not Original" exists for both apps (checked 2026-12-04):** TRaSH trash_id Radarr `d6e9318c875905d6cfb5bee961afcea9`, Sonarr `ae575f95ab639ba5d15f663bf019e3e8` (each app has its own ID; Sonarr's corrected at build time), default score -10000, a negated "Original" language condition. It is on the Radarr and Sonarr language tips pages. Per the guide, Radarr's profile language must be **Any** when language custom formats are used. The builder confirms the ID against the guide copy Recyclarr pulls.
