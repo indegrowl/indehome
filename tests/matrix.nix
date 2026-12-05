@@ -15,6 +15,7 @@ let
   passwords = {
     indegrowl = "indegrowl-first-password";
     lunastixx = "lunastixx-first-password";
+    wordle = "wordle-bot-password";
   };
 
   signingKey = pkgs.runCommand "mas-test-signing-key" { nativeBuildInputs = [ pkgs.openssl ]; } ''
@@ -51,7 +52,7 @@ pkgs.testers.runNixOSTest {
   node.specialArgs = { inherit inputs; };
   nodes = {
     laptop = { lib, pkgs, ... }: {
-      imports = [ ../modules/secrets.nix ../modules/postgres.nix ../modules/matrix.nix ];
+      imports = [ ../modules/secrets.nix ../modules/postgres.nix ../modules/matrix.nix ../modules/wordle-bot.nix ];
       users.users.home.isNormalUser = true; # secrets.nix sets its password file; base.nix (not imported) declares it
       virtualisation.vlans = [ 1 2 ];
       networking.interfaces.eth1.ipv4.addresses = lib.mkForce [{ address = "192.168.1.5"; prefixLength = 24; }];
@@ -78,6 +79,12 @@ pkgs.testers.runNixOSTest {
         masSigningKeyFile = "/etc/matrix-test/mas-signing-key";
         accounts = lib.mapAttrs (user: _: "/etc/matrix-test/password-${user}") passwords;
       };
+      # The test writes the bot's config at run time (start puzzle = today) and starts it itself.
+      indehome.wordleBot = {
+        configFile = "/etc/matrix-test/wordle-bot.json";
+        passwordFile = "/etc/matrix-test/password-wordle";
+      };
+      systemd.services.wordle-bot.wantedBy = lib.mkForce [ ];
       environment.etc = {
         "matrix-test/wg-key" = { text = laptopKey.privateKey; mode = "0400"; };
         "matrix-test/synapse-runtime.yaml" = { source = synapseRuntime; mode = "0400"; user = "matrix-synapse"; };
@@ -329,5 +336,106 @@ pkgs.testers.runNixOSTest {
         tok_l = token("lunastixx", pw["lunastixx"])  # the changed password, from the dump
         assert "hello from indegrowl" in messages(tok_l, room)
         assert "hello back from lunastixx" in messages(tok_i, room)
+
+    with subtest("wordle_bot"):
+        import time
+        from datetime import date, datetime, timezone
+        ist = timezone(timedelta(hours=5, minutes=30))
+        bot = f"@wordle:{server}"
+
+        def now_ist():
+            return datetime.fromtimestamp(int(laptop.succeed("date +%s").strip()), ist)
+        # Not across an IST midnight: the puzzle of the day must stay the same during the subtest.
+        while now_ist().hour == 23 and now_ist().minute >= 55:
+            time.sleep(30)
+        today = (now_ist().date() - date(2021, 6, 19)).days
+
+        def share(score):
+            n = 6 if score == "X" else score
+            rows = ["⬛🟨⬛⬛⬛"] * (n - 1) + (["⬛⬛⬛⬛⬛"] if score == "X" else ["🟩🟩🟩🟩🟩"])
+            return f"Wordle {today:,} {score}/6\n\n" + "\n".join(rows)
+
+        def url(room_id, path):
+            return f"https://{server}/_matrix/client/v3/rooms/{quote(room_id, safe="")}{path}"
+
+        txn = iter(range(1000))
+        def send(tok, room_id, content):
+            code, body = req("PUT", url(room_id, f"/send/m.room.message/w{next(txn)}"), content, tok)
+            assert code == 200, f"send: {code} {body}"
+            return body["event_id"]
+
+        def board(tok, room_id):
+            """The bot's pinned board text as Element X shows it (latest edit), or None."""
+            code, pins = req("GET", url(room_id, "/state/m.room.pinned_events"), token=tok)
+            if code != 200:
+                return None
+            for eid in pins["pinned"]:
+                code, ev = req("GET", url(room_id, f"/event/{quote(eid, safe="")}"), token=tok)
+                if code != 200 or ev["sender"] != bot:
+                    continue
+                code, rel = req("GET", url(room_id, f"/relations/{quote(eid, safe="")}/m.replace?dir=b&limit=1").replace("/client/v3/", "/client/v1/"), token=tok)
+                assert code == 200, f"relations: {code} {rel}"
+                return rel["chunk"][0]["content"]["m.new_content"]["body"] if rel["chunk"] else ev["content"]["body"]
+            return None
+
+        def wait_board(tok, room_id, want):
+            got = None
+            for _ in range(60):
+                got = board(tok, room_id)
+                if got == want:
+                    return
+                time.sleep(1)
+            raise AssertionError(f"board: {got!r}, want {want!r}")
+
+        def bot_originals(tok, room_id):
+            code, body = req("GET", url(room_id, "/messages?dir=b&limit=100"), token=tok)
+            assert code == 200, f"messages: {code} {body}"
+            return [e for e in body["chunk"] if e["type"] == "m.room.message" and e["sender"] == bot
+                    and "m.relates_to" not in e["content"]]
+
+        # The room: public, alias #wordle, luna in it, the bot a moderator.
+        code, body = req("POST", f"https://{server}/_matrix/client/v3/createRoom",
+                         {"preset": "public_chat", "room_alias_name": "wordle", "name": "Wordle"}, tok_i)
+        assert code == 200, f"createRoom: {code} {body}"
+        wroom = body["room_id"]
+        code, body = req("POST", f"https://{server}/_matrix/client/v3/join/{quote(wroom, safe="")}", {}, tok_l)
+        assert code == 200, f"join: {code} {body}"
+        code, pl = req("GET", url(wroom, "/state/m.room.power_levels"), token=tok_i)
+        pl.setdefault("users", {})[bot] = 50
+        code, body = req("PUT", url(wroom, "/state/m.room.power_levels"), pl, tok_i)
+        assert code == 200, f"power levels: {code} {body}"
+
+        send(tok_i, wroom, {"msgtype": "m.text", "body": share(4)})
+        config = {"homeserver": "http://127.0.0.1:8008", "mas": "http://127.0.0.1:8090", "user": "wordle",
+                  "device_id": "WORDLEBOT", "display_name": "Wordle", "room": f"#wordle:{server}",
+                  "players": {f"@indegrowl:{server}": "I", f"@lunastixx:{server}": "L"}, "start_puzzle": today}
+        laptop.succeed(f"install -m 0400 /dev/stdin /etc/matrix-test/wordle-bot.json <<< {shlex.quote(json.dumps(config))}")
+        laptop.succeed("systemctl start wordle-bot.service")
+        wait_board(tok_i, wroom, "I: 🔥1 🏆1 · L: 🔥0 🏆0")
+
+        send(tok_l, wroom, {"msgtype": "m.text", "body": share("X")})
+        wait_board(tok_i, wroom, "I: 🔥1 🏆1 · L: 🔥1 🏆0")
+
+        # Not results: chat, and a reply quoting a result. The board stays as it is.
+        send(tok_l, wroom, {"msgtype": "m.text", "body": "Wordle is fun"})
+        first = bot_originals(tok_i, wroom)[0]["event_id"]
+        send(tok_l, wroom, {"msgtype": "m.text", "body": share(2),
+                            "m.relates_to": {"m.in_reply_to": {"event_id": first}}})
+        time.sleep(5)
+        assert board(tok_i, wroom) == "I: 🔥1 🏆1 · L: 🔥1 🏆0"
+
+        # A restart rebuilds from the room: still one board, same text, one bot session.
+        laptop.succeed("systemctl restart wordle-bot.service")
+        time.sleep(10)
+        wait_board(tok_i, wroom, "I: 🔥1 🏆1 · L: 🔥1 🏆0")
+        assert len(bot_originals(tok_i, wroom)) == 1, bot_originals(tok_i, wroom)
+        n = laptop.succeed("runuser -u postgres -- psql -tA -d matrix-authentication-service -c "
+                           "\"SELECT count(*) FROM compat_sessions s JOIN users u USING (user_id) "
+                           "WHERE u.username = 'wordle' AND s.finished_at IS NULL\"").strip()
+        assert int(n) <= 1, f"open wordle sessions: {n}"
+
+        # The journal carries no result text and no token.
+        laptop.succeed("journalctl -u wordle-bot.service | grep -q 'board: '")
+        laptop.fail("journalctl -u wordle-bot.service | grep -qE '🟩🟩🟩🟩🟩|mct_|syt_'")
   '';
 }
