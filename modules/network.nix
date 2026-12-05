@@ -15,6 +15,8 @@ in
     networking.networkmanager = {
       enable = true;
       wifi.powersave = false;
+      # NetworkManager hands DNS to systemd-resolved instead of writing the router's into resolv.conf.
+      dns = "systemd-resolved";
       # Declared profile from secrets.yml. The installer's own connection in
       # /etc/NetworkManager/system-connections stays as a fallback.
       ensureProfiles = {
@@ -38,10 +40,29 @@ in
           ipv4 = {
             method = "manual";
             address1 = "192.168.1.5/24,192.168.1.1";
-            dns = "192.168.1.1;1.1.1.1;";
+            # The router's DNS is never asked: see services.resolved below.
+            ignore-auto-dns = true;
           };
-          ipv6.method = "auto";
+          ipv6 = {
+            method = "auto";
+            ignore-auto-dns = true;
+          };
         };
+      };
+    };
+
+    # Names are resolved over encrypted DNS (DNS-over-TLS) by Cloudflare and Quad9, not by the ISP:
+    # Excitel's resolver answers tracker sites (1337x, EZTV) with its own block page (spec,
+    # "Change: searching leaves the VPN", 2026-12-05). "yes" is strict: if the servers can't be
+    # reached there is no DNS at all, rather than a silent fall back to plain DNS. No fallback
+    # servers either, so nothing else (Excitel's included) is ever asked. The `surf` namespace
+    # keeps Surfshark's DNS.
+    services.resolved = {
+      enable = true;
+      settings.Resolve = {
+        DNS = [ "1.1.1.1#cloudflare-dns.com" "1.0.0.1#cloudflare-dns.com" "9.9.9.9#dns.quad9.net" ];
+        DNSOverTLS = "yes";
+        FallbackDNS = [ ];
       };
     };
 
