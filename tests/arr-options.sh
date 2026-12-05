@@ -122,26 +122,48 @@ chk systemd.services.radarr-profiles.serviceConfig.Type '"oneshot"'
 chk systemd.services.radarr-profiles.serviceConfig.CapabilityBoundingSet '""'
 # The declaration is ExecStart's last word; substring keeps its store context (split doesn't).
 v=$(nix eval --json "$c.systemd.services.radarr-profiles.serviceConfig.ExecStart" --apply 's: let n = builtins.stringLength (builtins.elemAt (builtins.split " " s) 4); in builtins.fromJSON (builtins.readFile (builtins.substring (builtins.stringLength s - n) n s))' 2>/dev/null || echo MISSING)
-want='{"radarr":{"apiBase":"/api/v3","apiKeyFile":"/run/secrets/radarr_api_key","qualityProfileLanguages":{"Any language":"Any","HD Bluray + WEB":"Any"},"url":"http://127.0.0.1:7878"}}'
+want='{"radarr":{"apiBase":"/api/v3","apiKeyFile":"/run/secrets/radarr_api_key","qualityProfileLanguages":{"English":"Any","Hindi":"Any","Original":"Any"},"url":"http://127.0.0.1:7878"}}'
 if [ "$v" = "$want" ]; then echo "ok   radarr-profiles declaration: profiles only"; else echo "FAIL radarr-profiles declaration = $v (want $want)"; r=1; fi
+chk systemd.services.recyclarr-on-change.serviceConfig.RemainAfterExit 'true'
+chk systemd.services.recyclarr-on-change.wantedBy '["multi-user.target"]'
+v=$(nix eval --json "$c" --apply 'y: builtins.elem (builtins.toJSON y.services.recyclarr.configuration) y.systemd.services.recyclarr-on-change.restartTriggers && builtins.elem y.indehome.recyclarr.settingsFile y.systemd.services.recyclarr-on-change.restartTriggers' 2>/dev/null || echo MISSING)
+if [ "$v" = true ]; then echo "ok   recyclarr-on-change restarts on a configuration change"; else echo "FAIL recyclarr-on-change restartTriggers = $v"; r=1; fi
 chk systemd.timers.recyclarr.timerConfig.OnCalendar '"*-*-* 05:00:00"'
 y='y: let s = y.services.recyclarr.configuration; in'
 ychk() { v=$(nix eval --json "$c" --apply "$y $1" 2>/dev/null || echo MISSING); if [ "$v" = "$2" ]; then echo "ok   recyclarr: $1"; else echo "FAIL recyclarr: $1 = $v (want $2)"; r=1; fi; }
-ychk 'map (p: p.name) s.radarr.radarr.quality_profiles' '["HD Bluray + WEB","Any language"]'
-ychk 'map (p: p.name) s.sonarr.sonarr.quality_profiles' '["WEB-1080p","Any language"]'
-ychk 'map (p: p.trash_id) s.radarr.radarr.quality_profiles' '["d1d67249d3890e49bc12e275d989a7e9","d1d67249d3890e49bc12e275d989a7e9"]'
-ychk 'map (p: p.trash_id) s.sonarr.sonarr.quality_profiles' '["72dae194fc92bf828f32cde7744e51a1","72dae194fc92bf828f32cde7744e51a1"]'
-# Sonarr allows Bluray-1080p (ranked first, enabled), WEB 1080p second; cutoff WEB 1080p; on both profiles.
-ychk 'map (p: map (i: let q = builtins.elemAt p.qualities i; in { inherit (q) name; on = q.enabled or true; }) [ 0 1 ]) s.sonarr.sonarr.quality_profiles' '[[{"name":"Bluray-1080p","on":true},{"name":"WEB 1080p","on":true}],[{"name":"Bluray-1080p","on":true},{"name":"WEB 1080p","on":true}]]'
-ychk 'map (p: p.upgrade.until_quality) s.sonarr.sonarr.quality_profiles' '["WEB 1080p","WEB 1080p"]'
-ychk 'map (p: builtins.all (q: !(q.enabled or true)) (builtins.genList (i: builtins.elemAt p.qualities (i + 2)) (builtins.length p.qualities - 2))) s.sonarr.sonarr.quality_profiles' '[true,true]'
-ychk 'map (p: builtins.length p.qualities) s.sonarr.sonarr.quality_profiles' '[18,18]'
-ychk 'map (p: [ p.upgrade.allowed (builtins.elemAt p.qualities 1).qualities ]) s.sonarr.sonarr.quality_profiles' '[[true,["WEBRip-1080p","WEBDL-1080p"]],[true,["WEBRip-1080p","WEBDL-1080p"]]]'
+# Three profiles per app (owner, 2026-12-05), all from the preset's trash_id: Original (default),
+# Hindi, English.
+ychk 'map (p: p.name) s.radarr.radarr.quality_profiles' '["Original","Hindi","English"]'
+ychk 'map (p: p.name) s.sonarr.sonarr.quality_profiles' '["Original","Hindi","English"]'
+ychk 'map (p: p.trash_id) s.radarr.radarr.quality_profiles' '["d1d67249d3890e49bc12e275d989a7e9","d1d67249d3890e49bc12e275d989a7e9","d1d67249d3890e49bc12e275d989a7e9"]'
+ychk 'map (p: p.trash_id) s.sonarr.sonarr.quality_profiles' '["72dae194fc92bf828f32cde7744e51a1","72dae194fc92bf828f32cde7744e51a1","72dae194fc92bf828f32cde7744e51a1"]'
+# Every quality up to 1080p allowed; Original ranks the single qualities (remux, Raw-HD and the
+# pre-release ones last); the dub profiles put the rest in one group so the format score decides.
+# 2160p and BR-DISK never.
+ychk 'map (p: map (q: q.name) (builtins.filter (q: q.enabled or true) p.qualities)) s.radarr.radarr.quality_profiles' '[["Bluray-1080p","WEB 1080p","HDTV-1080p","Bluray-720p","WEB 720p","HDTV-720p","Bluray-576p","Bluray-480p","WEB 480p","DVD-R","DVD","SDTV","Remux-1080p","Raw-HD","DVDSCR","REGIONAL","TELECINE","TELESYNC","CAM","WORKPRINT","Unknown"],["Up to 1080p","Remux-1080p","Raw-HD","DVDSCR","REGIONAL","TELECINE","TELESYNC","CAM","WORKPRINT","Unknown"],["Up to 1080p","Remux-1080p","Raw-HD","DVDSCR","REGIONAL","TELECINE","TELESYNC","CAM","WORKPRINT","Unknown"]]'
+ychk 'map (p: map (q: q.name) (builtins.filter (q: !(q.enabled or true)) p.qualities)) s.radarr.radarr.quality_profiles' '[["BR-DISK","Remux-2160p","Bluray-2160p","WEB 2160p","HDTV-2160p"],["BR-DISK","Remux-2160p","Bluray-2160p","WEB 2160p","HDTV-2160p"],["BR-DISK","Remux-2160p","Bluray-2160p","WEB 2160p","HDTV-2160p"]]'
+ychk 'map (p: map (q: q.name) (builtins.filter (q: q.enabled or true) p.qualities)) s.sonarr.sonarr.quality_profiles' '[["Bluray-1080p","WEB 1080p","HDTV-1080p","Bluray-720p","WEB 720p","HDTV-720p","Bluray-576p","Bluray-480p","WEB 480p","DVD","SDTV","Bluray-1080p Remux","Raw-HD","Unknown"],["Up to 1080p","Bluray-1080p Remux","Raw-HD","Unknown"],["Up to 1080p","Bluray-1080p Remux","Raw-HD","Unknown"]]'
+ychk 'map (p: map (q: q.name) (builtins.filter (q: !(q.enabled or true)) p.qualities)) s.sonarr.sonarr.quality_profiles' '[["Bluray-2160p Remux","Bluray-2160p","WEB 2160p","HDTV-2160p"],["Bluray-2160p Remux","Bluray-2160p","WEB 2160p","HDTV-2160p"],["Bluray-2160p Remux","Bluray-2160p","WEB 2160p","HDTV-2160p"]]'
+ychk 'map (p: (builtins.head p.qualities).qualities) (builtins.tail s.radarr.radarr.quality_profiles)' '[["Bluray-1080p","WEBRip-1080p","WEBDL-1080p","HDTV-1080p","Bluray-720p","WEBRip-720p","WEBDL-720p","HDTV-720p","Bluray-576p","Bluray-480p","WEBRip-480p","WEBDL-480p","DVD-R","DVD","SDTV"],["Bluray-1080p","WEBRip-1080p","WEBDL-1080p","HDTV-1080p","Bluray-720p","WEBRip-720p","WEBDL-720p","HDTV-720p","Bluray-576p","Bluray-480p","WEBRip-480p","WEBDL-480p","DVD-R","DVD","SDTV"]]'
+ychk 'map (p: (builtins.head p.qualities).qualities) (builtins.tail s.sonarr.sonarr.quality_profiles)' '[["Bluray-1080p","WEBRip-1080p","WEBDL-1080p","HDTV-1080p","Bluray-720p","WEBRip-720p","WEBDL-720p","HDTV-720p","Bluray-576p","Bluray-480p","WEBRip-480p","WEBDL-480p","DVD","SDTV"],["Bluray-1080p","WEBRip-1080p","WEBDL-1080p","HDTV-1080p","Bluray-720p","WEBRip-720p","WEBDL-720p","HDTV-720p","Bluray-576p","Bluray-480p","WEBRip-480p","WEBDL-480p","DVD","SDTV"]]'
+ychk 'map (p: (builtins.elemAt p.qualities 1).qualities) [ (builtins.head s.radarr.radarr.quality_profiles) (builtins.head s.sonarr.sonarr.quality_profiles) ]' '[["WEBRip-1080p","WEBDL-1080p"],["WEBRip-1080p","WEBDL-1080p"]]'
+ychk 'map (p: [ p.min_format_score p.upgrade ]) (s.radarr.radarr.quality_profiles ++ s.sonarr.sonarr.quality_profiles)' '[[-5000000,{"allowed":true,"until_quality":"Bluray-1080p"}],[-5000000,{"allowed":true,"until_quality":"Up to 1080p","until_score":620000}],[-5000000,{"allowed":true,"until_quality":"Up to 1080p","until_score":620000}],[-5000000,{"allowed":true,"until_quality":"WEB 1080p"}],[-5000000,{"allowed":true,"until_quality":"Up to 1080p","until_score":620000}],[-5000000,{"allowed":true,"until_quality":"Up to 1080p","until_score":620000}]]'
+# The presets' minimum sizes are 0: instance-wide in Radarr, per profile in Sonarr 5.
+ychk 'builtins.all (q: q.min == 0) (s.radarr.radarr.quality_definition.qualities ++ builtins.concatMap (p: p.quality_definition.qualities) s.sonarr.sonarr.quality_profiles)' 'true'
+ychk 'map (p: [ p.quality_definition.type (builtins.length p.quality_definition.qualities) ]) s.sonarr.sonarr.quality_profiles' '[["series",9],["series",9],["series",9]]'
+ychk 'builtins.length s.radarr.radarr.quality_definition.qualities' '9'
 ychk 's.sonarr.sonarr.custom_format_groups.skip' '["74aff4168620ed49dcc67e92b2c2a5b4"]'
 ychk 'map (a: a.quality_definition.type) [ s.radarr.radarr s.sonarr.sonarr ]' '["movie","series"]'
 ychk 'map (a: a.delete_old_custom_formats) [ s.radarr.radarr s.sonarr.sonarr ]' '[false,false]'
-ychk 's.radarr.radarr.custom_formats' '[{"assign_scores_to":[{"name":"HD Bluray + WEB","score":-10000}],"trash_ids":["d6e9318c875905d6cfb5bee961afcea9"]}]'
-ychk 's.sonarr.sonarr.custom_formats' '[{"assign_scores_to":[{"name":"WEB-1080p","score":-10000}],"trash_ids":["ae575f95ab639ba5d15f663bf019e3e8"]}]'
+# Scores: dubs never in Original; BR-DISK, Extras (and 3D in Radarr) never anywhere; each dub
+# profile: its language +50000, other languages never, resolution +1000..3000.
+ychk 's.radarr.radarr.custom_formats' '[{"assign_scores_to":[{"name":"Original","score":-10000000}],"trash_ids":["d6e9318c875905d6cfb5bee961afcea9"]},{"assign_scores_to":[{"name":"English","score":-10000000},{"name":"Hindi","score":-10000000},{"name":"Original","score":-10000000}],"trash_ids":["ed38b889b31be83fda192888e2286d83","0a3f082873eb454bde444150b70253cc","b8cd450cbfa689c0259a01d9e29ba3d6"]},{"assign_scores_to":[{"name":"Hindi","score":500000}],"trash_ids":["indehome-audio-hindi"]},{"assign_scores_to":[{"name":"English","score":500000}],"trash_ids":["indehome-audio-english"]},{"assign_scores_to":[{"name":"Hindi","score":-10000000}],"trash_ids":["indehome-not-hindi-or-original"]},{"assign_scores_to":[{"name":"English","score":-10000000}],"trash_ids":["indehome-not-english-or-original"]},{"assign_scores_to":[{"name":"English","score":120000},{"name":"Hindi","score":120000}],"trash_ids":["indehome-resolution-1080p"]},{"assign_scores_to":[{"name":"English","score":80000},{"name":"Hindi","score":80000}],"trash_ids":["indehome-resolution-720p"]},{"assign_scores_to":[{"name":"English","score":40000},{"name":"Hindi","score":40000}],"trash_ids":["indehome-resolution-576p"]},{"assign_scores_to":[{"name":"English","score":40000},{"name":"Hindi","score":40000}],"trash_ids":["indehome-resolution-480p"]}]'
+ychk 's.sonarr.sonarr.custom_formats' '[{"assign_scores_to":[{"name":"Original","score":-10000000}],"trash_ids":["ae575f95ab639ba5d15f663bf019e3e8"]},{"assign_scores_to":[{"name":"English","score":-10000000},{"name":"Hindi","score":-10000000},{"name":"Original","score":-10000000}],"trash_ids":["85c61753df5da1fb2aab6f2a47426b09","fbcb31d8dabd2a319072b84fc0b7249c"]},{"assign_scores_to":[{"name":"Hindi","score":500000}],"trash_ids":["indehome-audio-hindi"]},{"assign_scores_to":[{"name":"English","score":500000}],"trash_ids":["indehome-audio-english"]},{"assign_scores_to":[{"name":"Hindi","score":-10000000}],"trash_ids":["indehome-not-hindi-or-original"]},{"assign_scores_to":[{"name":"English","score":-10000000}],"trash_ids":["indehome-not-english-or-original"]},{"assign_scores_to":[{"name":"English","score":120000},{"name":"Hindi","score":120000}],"trash_ids":["indehome-resolution-1080p"]},{"assign_scores_to":[{"name":"English","score":80000},{"name":"Hindi","score":80000}],"trash_ids":["indehome-resolution-720p"]},{"assign_scores_to":[{"name":"English","score":40000},{"name":"Hindi","score":40000}],"trash_ids":["indehome-resolution-576p"]},{"assign_scores_to":[{"name":"English","score":40000},{"name":"Hindi","score":40000}],"trash_ids":["indehome-resolution-480p"]}]'
+# Our own formats, as Recyclarr reads them (settings.yml's local providers); Hindi is 26 in
+# Radarr, 27 in Sonarr.
+v=$(nix eval --json "$c" --apply 'y: let f = y.indehome.recyclarr.ownFormats; show = l: map (j: [ j.name (map (sp: [ sp.implementation sp.negate sp.fields.value ]) j.specifications) ]) (builtins.sort (a: b: a.name < b.name) l); in [ (show f.radarr) (show f.sonarr) (map (pr: [ pr.name pr.type pr.service ]) (builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile y.indehome.recyclarr.settingsFile))).resource_providers) (builtins.elem "L+ /var/lib/recyclarr/settings.yml - - - - ${y.indehome.recyclarr.settingsFile}" y.systemd.tmpfiles.rules) ]' 2>/dev/null || echo MISSING)
+want='[[["Audio: English",[["LanguageSpecification",false,1]]],["Audio: Hindi",[["LanguageSpecification",false,26]]],["Language: Not English or Original",[["LanguageSpecification",true,1],["LanguageSpecification",true,-2]]],["Language: Not Hindi or Original",[["LanguageSpecification",true,26],["LanguageSpecification",true,-2]]],["Resolution: 1080p",[["ResolutionSpecification",false,1080]]],["Resolution: 480p",[["ResolutionSpecification",false,480]]],["Resolution: 576p",[["ResolutionSpecification",false,576]]],["Resolution: 720p",[["ResolutionSpecification",false,720]]]],[["Audio: English",[["LanguageSpecification",false,1]]],["Audio: Hindi",[["LanguageSpecification",false,27]]],["Language: Not English or Original",[["LanguageSpecification",true,1],["LanguageSpecification",true,-2]]],["Language: Not Hindi or Original",[["LanguageSpecification",true,27],["LanguageSpecification",true,-2]]],["Resolution: 1080p",[["ResolutionSpecification",false,1080]]],["Resolution: 480p",[["ResolutionSpecification",false,480]]],["Resolution: 576p",[["ResolutionSpecification",false,576]]],["Resolution: 720p",[["ResolutionSpecification",false,720]]]],[["indehome-radarr","custom-formats","radarr"],["indehome-sonarr","custom-formats","sonarr"]],true]'
+if [ "$v" = "$want" ]; then echo "ok   recyclarr: own formats in settings.yml's providers"; else echo "FAIL recyclarr own formats = $v"; r=1; fi
 ychk '[ s.radarr.radarr.api_key s.sonarr.sonarr.api_key ]' '[{"_secret":"/run/secrets/radarr_api_key"},{"_secret":"/run/secrets/sonarr_api_key"}]'
 
 # The rendered declarations: declared values, secrets only as /run/secrets paths.
@@ -156,7 +178,7 @@ for a in radarr sonarr; do
   dchk $a 'builtins.filter (n: builtins.match "(.*[Pp]assword.*|.*[Aa]pi[Kk]ey.*)" n != null) (builtins.attrNames (builtins.head d.downloadClients).fields)' '[]'
   # Last in each run: Prowlarr's indexer sync, over the bridge, its key only as a /run/secrets path.
   dchk $a 'd.indexerSync' '{"apiKeyFile":"/run/secrets/prowlarr_api_key","url":"http://192.168.15.1:9696"}'
-  dchk $a 'd.mediaManagement.copyUsingHardlinks && !d.mediaManagement.importExtraFiles && !d.mediaManagement.setPermissionsLinux && d.mediaManagement.recycleBin == "" && d.mediaManagement.minimumFreeSpaceWhenImporting == 10240' 'true'
+  dchk $a 'd.mediaManagement.copyUsingHardlinks && !d.mediaManagement.importExtraFiles && !d.mediaManagement.setPermissionsLinux && d.mediaManagement.recycleBin == "" && d.mediaManagement.minimumFreeSpaceWhenImporting == 10240 && d.mediaManagement.downloadPropersAndRepacks == "doNotPrefer"' 'true'
 done
 dchk radarr '(builtins.head d.downloadClients).fields' '{"host":"192.168.15.1","movieCategory":"movies","port":8080,"useSsl":false,"username":"admin"}'
 dchk sonarr '(builtins.head d.downloadClients).fields' '{"host":"192.168.15.1","port":8080,"tvCategory":"tv","useSsl":false,"username":"admin"}'
@@ -164,7 +186,7 @@ dchk radarr 'd.rootFolders' '["/srv/media/movies"]'
 dchk sonarr 'd.rootFolders' '["/srv/media/tv"]'
 dchk radarr 'd.mediaManagement.autoUnmonitorPreviouslyDownloadedMovies' 'true'
 dchk sonarr 'd.mediaManagement.autoUnmonitorPreviouslyDownloadedEpisodes' 'true'
-dchk radarr 'd.qualityProfileLanguages' '{"Any language":"Any","HD Bluray + WEB":"Any"}'
+dchk radarr 'd.qualityProfileLanguages' '{"English":"Any","Hindi":"Any","Original":"Any"}'
 dchk sonarr 'd ? qualityProfileLanguages' 'false'
 dchk radarr 'd.naming' '{"movieFolderFormat":"{Movie Title} ({Release Year})","renameMovies":true}'
 dchk sonarr 'd.naming' '{"renameEpisodes":true,"seasonFolderFormat":"Season {season}","standardEpisodeFormat":"{Series Title} - S{season:00}E{episode:00} - {Episode Title} {Quality Full}"}'

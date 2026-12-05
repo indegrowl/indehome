@@ -48,14 +48,13 @@ let
     rev = "89eebadd429952069182a22930af4d768cacda36";
     hash = "sha256-ZZfWrmoFsJVjgl4GG+YaKg7dqQrnGn1eW9Dmx129lUg=";
   };
-  # Recyclarr 8 settings: the pinned checkouts replace the GitHub clones. `guides` is either a
-  # local path or (the failure case) a clone URL nothing answers.
-  recyclarrSettings = guides: builtins.toJSON {
-    resource_providers = [
-      ({ name = "trash-guides-test"; type = "trash-guides"; replace_default = true; } // guides)
-      { name = "config-templates-test"; type = "config-templates"; path = "${configTemplates}"; replace_default = true; }
-    ];
-  };
+  # Recyclarr 8 resource providers: the pinned checkouts replace the GitHub clones (the module
+  # adds our own formats after them). `guides` is either a local path or (the failure case) a
+  # clone URL nothing answers.
+  testProviders = guides: [
+    ({ name = "trash-guides-test"; type = "trash-guides"; replace_default = true; } // guides)
+    { name = "config-templates-test"; type = "config-templates"; path = "${configTemplates}"; replace_default = true; }
+  ];
 
   # qBittorrent's hash of `qbt-pass` (fixed salt: reproducible), as in tests/qbittorrent-vpn.nix.
   qbtHash = pkgs.runCommand "qbt-test-hash" { nativeBuildInputs = [ pkgs.python3 ]; } ''
@@ -105,7 +104,6 @@ pkgs.testers.runNixOSTest {
         "arr-test/sonarr_password" = { text = "sonarr-pass\n"; mode = "0400"; };
         "arr-test/qbt_password" = { text = "qbt-pass\n"; mode = "0400"; };
         "arr-test/qbt_hash" = { source = qbtHash; mode = "0400"; };
-        "recyclarr-test/settings.yml".text = recyclarrSettings { path = "${trashGuides}"; };
       };
       indehome.prowlarr = {
         environmentFile = "/etc/arr-test/prowlarr.env";
@@ -129,14 +127,13 @@ pkgs.testers.runNixOSTest {
 
       systemd.services.prowlarr.serviceConfig.ExecStartPre = [ copyDefs ];
 
-      # Recyclarr reads settings.yml from its config dir (RECYCLARR_CONFIG_DIR=/var/lib/recyclarr).
-      systemd.tmpfiles.rules = [ "L+ /var/lib/recyclarr/settings.yml - - - - /etc/recyclarr-test/settings.yml" ];
+      indehome.recyclarr.extraResourceProviders = testProviders { path = "${trashGuides}"; };
 
       environment.systemPackages = [ pkgs.jq pkgs.sqlite ];
 
       # A guides provider nothing answers (a closed port: refused at once, no wait).
-      specialisation.recyclarr-down.configuration.environment.etc."recyclarr-test/settings.yml".text =
-        lib.mkForce (recyclarrSettings { clone_url = "http://127.0.0.1:9/Guides.git"; });
+      specialisation.recyclarr-down.configuration.indehome.recyclarr.extraResourceProviders =
+        lib.mkForce (testProviders { clone_url = "http://127.0.0.1:9/Guides.git"; });
     };
 
     inherit (fixture) vpn lan outside;
@@ -237,7 +234,8 @@ pkgs.testers.runNixOSTest {
             assert [r["path"].rstrip("/") for r in api(app, "/rootfolder")] == [root], api(app, "/rootfolder")
             mm = api(app, "/config/mediamanagement")
             want_mm = {"copyUsingHardlinks": True, "recycleBin": "", "importExtraFiles": False,
-                       "setPermissionsLinux": False, "minimumFreeSpaceWhenImporting": 10240}
+                       "setPermissionsLinux": False, "minimumFreeSpaceWhenImporting": 10240,
+                       "downloadPropersAndRepacks": "doNotPrefer"}
             if app == "radarr":
                 want_mm["autoUnmonitorPreviouslyDownloadedMovies"] = True
             else:
@@ -321,29 +319,67 @@ pkgs.testers.runNixOSTest {
         assert prop("recyclarr.service", "TimeoutStartUSec") == "15min"
         finished("radarr-profiles.service")
         assert prop("radarr-profiles.service", "Result") == "success", laptop.succeed("journalctl -b -u radarr-profiles.service --no-pager")
-        for app, main in [("radarr", "HD Bluray + WEB"), ("sonarr", "WEB-1080p")]:
+        ban, floor = -10000000, -5000000
+        for app in ["radarr", "sonarr"]:
             ps = profiles(app)
-            assert main in ps and "Any language" in ps, list(ps)
-            m, a = scores(ps[main]), scores(ps["Any language"])
-            assert m.get("Language: Not Original") == -10000, m.get("Language: Not Original")
-            assert a.get("Language: Not Original", 0) == 0, a.get("Language: Not Original")
-            for p, sc in [(main, m), ("Any language", a)]:
+            assert {"Original", "Hindi", "English"} <= set(ps), list(ps)
+            o, h, e = (scores(ps[n]) for n in ["Original", "Hindi", "English"])
+            for n in ["Original", "Hindi", "English"]:
+                p = ps[n]
+                sc = scores(p)
+                # Formats rank but don't refuse; the bans sit below the minimum.
+                assert p["minFormatScore"] == floor, (app, n, p["minFormatScore"])
+                for cf in ["BR-DISK", "Extras"] + (["3D"] if app == "radarr" else []):
+                    assert sc.get(cf) == ban, f"{app} {n}: {cf} = {sc.get(cf)!r}"
                 for cf in ["x265 (HD)", "AV1"]:
-                    assert sc.get(cf) == -10000, f"{app} {p}: {cf} = {sc.get(cf)!r}"
+                    assert sc.get(cf) == -10000, f"{app} {n}: {cf} = {sc.get(cf)!r}"
+                # The API lists qualities lowest first; nothing 2160p or BR-DISK is allowed.
+                names = lambda i: [i["name"]] if i.get("name") else [i["quality"]["name"]]
+                allowed = [q for i in p["items"] if i["allowed"] for q in (names(i) + [x["quality"]["name"] for x in i.get("items", [])])]
+                assert not [q for q in allowed if "2160p" in q or q == "BR-DISK"], (app, n, allowed)
+                for q in ["SDTV", "HDTV-720p", "WEBDL-480p", "Bluray-1080p", "WEBDL-1080p"]:
+                    assert q in allowed, (app, n, q, allowed)
+                top = p["items"][-1]
+                if n == "Original":
+                    assert top["quality"]["name"] == "Bluray-1080p", (app, top)
+                else:
+                    assert top.get("name") == "Up to 1080p" and top["allowed"] and top["id"] == p["cutoff"], (app, n, top, p["cutoff"])
+                if app == "sonarr":
+                    # Sonarr 5 keeps sizes per profile: the presets' minimums are 0.
+                    sizes = {x["quality"]["name"]: x.get("minSize") for i in p["items"] for x in ([i] if "quality" in i else i.get("items", []))}
+                    assert all(sizes.get(q) == 0 for q in ["Bluray-1080p", "WEBDL-1080p", "HDTV-720p", "Bluray-1080p Remux"]), (n, sizes)
+            assert o.get("Language: Not Original") == ban, o.get("Language: Not Original")
+            assert h.get("Audio: Hindi") == 500000 and h.get("Language: Not Hindi or Original") == ban, h
+            assert e.get("Audio: English") == 500000 and e.get("Language: Not English or Original") == ban, e
+            assert h.get("Resolution: 1080p") == 120000 and h.get("Resolution: 480p") == 40000, h
+            assert ps["Hindi"]["cutoffFormatScore"] == 620000, ps["Hindi"]["cutoffFormatScore"]
+            assert h.get("Language: Not Original", 0) == 0 and o.get("Audio: Hindi", 0) == 0, (h, o)
+            # Our own formats arrived with their specifications (Hindi: 26 in Radarr, 27 in Sonarr).
+            cfs = {c["name"]: c for c in api(app, "/customformat")}
+            spec = cfs["Audio: Hindi"]["specifications"][0]
+            value = {f["name"]: f["value"] for f in spec["fields"]}["value"]
+            assert spec["implementation"] == "LanguageSpecification" and value == (26 if app == "radarr" else 27), spec
+        rd = {d["quality"]["name"]: d["minSize"] for d in api("radarr", "/qualitydefinition")}
+        assert all(rd[q] == 0 for q in ["Bluray-1080p", "WEBDL-1080p", "Remux-1080p", "HDTV-720p"]), rd
         rp = profiles("radarr")
-        for name in ["HD Bluray + WEB", "Any language"]:
+        for name in ["Original", "Hindi", "English"]:
             assert rp[name]["language"]["name"] == "Any", (name, rp[name]["language"])
 
     with subtest("recyclarr failure is contained"):
+        before = recyclarr_runs()
         switch("/run/current-system/specialisation/recyclarr-down")
+        # Its settings changed, so recyclarr-on-change ran Recyclarr (and the run failed).
+        laptop.wait_until_succeeds(f"test $(journalctl -b -o cat -u recyclarr.service | grep -c '^Starting ') -gt {before}", timeout=timedelta(seconds=60))
+        finished("recyclarr.service")
+        assert prop("recyclarr.service", "Result") != "success", last_run("recyclarr.service")
         # As on a fresh install whose first sync failed: Radarr's profiles aren't there yet.
-        for name in ["HD Bluray + WEB", "Any language"]:
+        for name in ["Original", "Hindi", "English"]:
             api("radarr", f"/qualityprofile/{profiles('radarr')[name]['id']}", "DELETE")
         runs = recyclarr_runs()
         laptop.succeed("systemctl restart radarr-setup.service")
         setup_finished("radarr")
         out = last_run("radarr-setup.service")
-        assert "profile 'HD Bluray + WEB' not there yet" in out, out
+        assert re.search(r"profile '(Original|Hindi|English)' not there yet", out), out
         # The setup's start ran Recyclarr (wants), which failed.
         assert recyclarr_runs() == runs + 1, (runs, recyclarr_runs())
         assert prop("recyclarr.service", "Result") != "success", laptop.succeed("journalctl -b -u recyclarr.service --no-pager | tail -30")
@@ -356,15 +392,18 @@ pkgs.testers.runNixOSTest {
     with subtest("profiles created after the setup get language Any"):
         setup_id = prop("radarr-setup.service", "InvocationID")
         profiles_runs = prop("radarr-profiles.service", "InvocationID")
+        before = recyclarr_runs()
         switch("/run/booted-system")
-        laptop.succeed("systemctl start recyclarr.service")
+        # The switch back changed the settings again: Recyclarr runs by itself.
+        laptop.wait_until_succeeds(f"test $(journalctl -b -o cat -u recyclarr.service | grep -c '^Starting ') -gt {before}", timeout=timedelta(seconds=60))
+        finished("recyclarr.service")
         assert prop("recyclarr.service", "Result") == "success", last_run("recyclarr.service")
         laptop.wait_until_succeeds(f"test \"$(systemctl show -p InvocationID --value radarr-profiles.service)\" != {profiles_runs}", timeout=timedelta(seconds=60))
         finished("radarr-profiles.service")
         assert prop("radarr-profiles.service", "Result") == "success", last_run("radarr-profiles.service")
         print(last_run("radarr-profiles.service"))
         rp = profiles("radarr")
-        for name in ["HD Bluray + WEB", "Any language"]:
+        for name in ["Original", "Hindi", "English"]:
             assert rp[name]["language"]["name"] == "Any", (name, rp[name]["language"])
         assert prop("radarr-setup.service", "InvocationID") == setup_id, "radarr-setup was restarted"
 
@@ -391,7 +430,7 @@ pkgs.testers.runNixOSTest {
         laptop.succeed("stat -c '%U %G %a' /srv/media/downloads/Sintel.2010.1080p.WEB-DL.x264.mkv | grep -qx 'qbittorrent media 664'")
         # Radarr runs with group media despite PrivateUsers.
         laptop.succeed("grep ^Groups: /proc/$(systemctl show -p MainPID --value radarr.service)/status | grep -qw 2000")
-        pid = profiles("radarr")["HD Bluray + WEB"]["id"]
+        pid = profiles("radarr")["Original"]["id"]
         db = laptop.succeed("find /var/lib/radarr -name radarr.db").strip()
         laptop.succeed("systemctl stop radarr.service")
         laptop.succeed(

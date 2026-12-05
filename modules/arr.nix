@@ -16,14 +16,15 @@
 # still migrating, its sync on add fails and it would back off for hours. Prowlarr unreachable
 # fails the setup like any other item (retried every 30 s).
 #
-# Quality rules come from Recyclarr (TRaSH Guides presets): Radarr "HD Bluray + WEB", Sonarr
-# "WEB-1080p" with Bluray-1080p allowed too, each with "Language: Not Original" at -10000, plus an
-# "Any language" copy of each without it (picked per title for a dub). It runs after the apps
-# start, before their setups, and daily at 05:00. A failed sync leaves the apps on the last synced rules (the setups still run);
-# it never deletes formats or profiles. Recyclarr 8.8.1 can't set Radarr's profile language: it
-# creates both profiles with Original (which would refuse dubs even in "Any language"), so
-# radarr-setup sets them to Any (and radarr-profiles.service again after each successful sync, in
-# case the profiles appeared later); the "Language: Not Original" format does the filtering.
+# Quality rules come from Recyclarr: TRaSH's presets (Radarr "HD Bluray + WEB", Sonarr
+# "WEB-1080p") loosened, plus our own language and resolution formats; three profiles per app,
+# picked per title: "Original" (default), "Hindi" and "English" (see `profiles` below). It runs
+# after the apps start, before their setups, daily at 05:00, and at once when a deploy changes
+# its configuration. A failed sync leaves the apps on the last synced rules (the setups still
+# run); it never deletes formats or profiles. Recyclarr 8.8.1 can't set Radarr's profile
+# language: it creates the profiles with Original (which would refuse dubs), so radarr-setup
+# sets them to Any (and radarr-profiles.service again after each successful sync, in case the
+# profiles appeared later); the formats do the language choice.
 #
 # Files: both apps are in group `media` with UMask 0002, and start only once /srv/media is mounted
 # and its folders exist (never on the bare root disk). Imports hardlink from downloads/.
@@ -52,7 +53,7 @@ let
         movieFolderFormat = "{Movie Title} ({Release Year})";
       };
       # TRaSH: language custom formats need profile language Any (Recyclarr creates Original).
-      extra.qualityProfileLanguages = { "HD Bluray + WEB" = "Any"; "Any language" = "Any"; };
+      extra.qualityProfileLanguages = lib.genAttrs profileNames (_: "Any");
     };
     sonarr = {
       title = "Sonarr";
@@ -154,6 +155,9 @@ let
           importExtraFiles = false;
           setPermissionsLinux = false; # group media and UMask 0002 handle them
           minimumFreeSpaceWhenImporting = 10240; # MB
+          # Otherwise a PROPER/REPACK ranks above the format score: an original's repack would
+          # replace a dub, and a dub could never replace a repack. The presets score repacks.
+          downloadPropersAndRepacks = "doNotPrefer";
         } // a.mediaManagement;
         inherit (a) naming;
         # Last in each run: Prowlarr's ApplicationIndexerSync, so the indexers reach the app even
@@ -247,40 +251,173 @@ let
     radarr = {
       profile = "d1d67249d3890e49bc12e275d989a7e9"; # HD Bluray + WEB
       notOriginal = "d6e9318c875905d6cfb5bee961afcea9"; # Language: Not Original (Radarr)
+      brDisk = "ed38b889b31be83fda192888e2286d83"; # BR-DISK (Radarr)
+      extras = "0a3f082873eb454bde444150b70253cc"; # Extras (Radarr)
+      threeD = "b8cd450cbfa689c0259a01d9e29ba3d6"; # 3D (Radarr; Sonarr has none)
     };
     sonarr = {
       profile = "72dae194fc92bf828f32cde7744e51a1"; # WEB-1080p
       notOriginal = "ae575f95ab639ba5d15f663bf019e3e8"; # Language: Not Original (Sonarr's own ID)
       languageGroup = "74aff4168620ed49dcc67e92b2c2a5b4"; # [Optional] Language Profiles
+      brDisk = "85c61753df5da1fb2aab6f2a47426b09"; # BR-DISK (Sonarr's own ID)
+      extras = "fbcb31d8dabd2a319072b84fc0b7249c"; # Extras (Sonarr's own ID)
     };
   };
 
-  # Sonarr's WEB-1080p preset with Bluray-1080p allowed too (owner, 2026-12-05: older shows
-  # only reach 1080p on BluRay). The preset's list and order, Bluray-1080p moved to the top;
-  # the cutoff stays WEB 1080p, so either one is good enough and a season is never downloaded
-  # again only to swap WEB for BluRay. x265, remux and upscales stay out (formats and list).
-  sonarrQualityOverride = {
-    upgrade = { allowed = true; until_quality = "WEB 1080p"; };
-    qualities = [
-      { name = "Bluray-1080p"; }
-      { name = "WEB 1080p"; qualities = [ "WEBRip-1080p" "WEBDL-1080p" ]; }
-    ] ++ map (name: { inherit name; enabled = false; }) [
-      "Bluray-2160p Remux" "Bluray-2160p"
-    ] ++ [
-      { name = "WEB 2160p"; qualities = [ "WEBRip-2160p" "WEBDL-2160p" ]; enabled = false; }
-    ] ++ map (name: { inherit name; enabled = false; }) [
-      "HDTV-2160p" "Bluray-1080p Remux" "Bluray-720p"
-    ] ++ [
-      { name = "WEB 720p"; qualities = [ "WEBRip-720p" "WEBDL-720p" ]; enabled = false; }
-    ] ++ map (name: { inherit name; enabled = false; }) [
-      "Raw-HD" "HDTV-1080p" "HDTV-720p" "Bluray-576p" "Bluray-480p" "DVD"
-    ] ++ [
-      { name = "WEB 480p"; qualities = [ "WEBRip-480p" "WEBDL-480p" ]; enabled = false; }
-    ] ++ map (name: { inherit name; enabled = false; }) [ "SDTV" "Unknown" ];
+  # Quality rules (owner, 2026-12-05): "we don't ban anything, we download anyways (even bad
+  # quality) and keep looking for better ones", max 1080p; then the language options. Profiles:
+  #   Original (default): original language only (a dub never; the title waits), any quality up
+  #     to 1080p, best first: quality ranks first in Radarr and Sonarr, then format score.
+  #   Hindi / English: that dub first at any quality, else the original; other languages never.
+  #     The qualities up to 1080p are one group, so the format score decides, in layers that
+  #     each outweigh everything below: the language (`langScore`), then resolution (40000 a
+  #     step, more than three of the presets' -10000s together: a Hindi x265 1080p beats a Hindi
+  #     x264 720p), then the presets' own scores (tiers, x265, repacks, ...).
+  # Formats rank but don't refuse (minimum score `floor`, below any sum of the presets' -10000s)
+  # except the ones scored `ban`: BR-DISK (a disc image Jellyfin can't play), Extras and 3D (not
+  # the film itself), and in each profile the languages it excludes. 2160p is never allowed.
+  # Remuxes and Raw-HD (30-60 GB a title) rank below everything but the pre-release qualities.
+  # The presets' minimum sizes are 0.
+  floor = -5000000;
+  ban = -10000000; # below `floor` even with every positive score added
+  langScore = 500000;
+  resolutionScore = { "1080" = 120000; "720" = 80000; "576" = 40000; "480" = 40000; };
+  profileNames = [ "Original" "Hindi" "English" ];
+  off = name: { inherit name; enabled = false; };
+  web = r: { name = "WEB ${r}"; qualities = [ "WEBRip-${r}" "WEBDL-${r}" ]; };
+  on = name: { inherit name; };
+  minSizeZero = map (name: { inherit name; min = 0; });
+
+  # Our own formats (Recyclarr loads them from a local provider; see recyclarrSettings).
+  # Language IDs differ: Hindi is 26 in Radarr and 27 in Sonarr; English 1, Original -2.
+  language = { negate ? false }: name: value: {
+    inherit name;
+    implementation = "LanguageSpecification";
+    inherit negate;
+    required = true;
+    fields.value = value;
   };
+  ownFormats = hindi: [
+    { trash_id = "indehome-audio-hindi"; name = "Audio: Hindi"; specifications = [ (language { } "Hindi" hindi) ]; }
+    { trash_id = "indehome-audio-english"; name = "Audio: English"; specifications = [ (language { } "English" 1) ]; }
+    {
+      trash_id = "indehome-not-hindi-or-original";
+      name = "Language: Not Hindi or Original";
+      specifications = [ (language { negate = true; } "Not Hindi" hindi) (language { negate = true; } "Not Original" (-2)) ];
+    }
+    {
+      trash_id = "indehome-not-english-or-original";
+      name = "Language: Not English or Original";
+      specifications = [ (language { negate = true; } "Not English" 1) (language { negate = true; } "Not Original" (-2)) ];
+    }
+  ] ++ map (r: {
+    trash_id = "indehome-resolution-${toString r}p";
+    name = "Resolution: ${toString r}p";
+    specifications = [{ name = "${toString r}p"; implementation = "ResolutionSpecification"; negate = false; required = true; fields.value = r; }];
+  }) [ 1080 720 576 480 ];
+  formatDir = app: hindi: pkgs.linkFarm "recyclarr-formats-${app}" (map (f: {
+    name = "${f.trash_id}.json";
+    path = pkgs.writeText "${f.trash_id}.json" (builtins.toJSON (f // { includeCustomFormatWhenRenaming = false; }));
+  }) (ownFormats hindi));
+  recyclarrSettings = pkgs.writeText "recyclarr-settings.yml" (builtins.toJSON {
+    resource_providers = config.indehome.recyclarr.extraResourceProviders ++ [
+      { name = "indehome-radarr"; type = "custom-formats"; path = "${formatDir "radarr" 26}"; service = "radarr"; }
+      { name = "indehome-sonarr"; type = "custom-formats"; path = "${formatDir "sonarr" 27}"; service = "sonarr"; }
+    ];
+  });
+
+  # Quality lists, highest first (Recyclarr's order). On top: the single qualities for
+  # Original, one group for the dub profiles.
+  radarrQualities = { grouped }: (if grouped then [{
+    name = "Up to 1080p";
+    qualities = [
+      "Bluray-1080p" "WEBRip-1080p" "WEBDL-1080p" "HDTV-1080p" "Bluray-720p" "WEBRip-720p"
+      "WEBDL-720p" "HDTV-720p" "Bluray-576p" "Bluray-480p" "WEBRip-480p" "WEBDL-480p" "DVD-R"
+      "DVD" "SDTV"
+    ];
+  }] else [
+    (on "Bluray-1080p") (web "1080p") (on "HDTV-1080p") (on "Bluray-720p") (web "720p")
+    (on "HDTV-720p") (on "Bluray-576p") (on "Bluray-480p") (web "480p") (on "DVD-R") (on "DVD")
+    (on "SDTV")
+  ]) ++ map on [
+    "Remux-1080p" "Raw-HD" "DVDSCR" "REGIONAL" "TELECINE" "TELESYNC" "CAM" "WORKPRINT" "Unknown"
+  ] ++ [
+    (off "BR-DISK") (off "Remux-2160p") (off "Bluray-2160p") (web "2160p" // { enabled = false; })
+    (off "HDTV-2160p")
+  ];
+  sonarrQualities = { grouped }: (if grouped then [{
+    name = "Up to 1080p";
+    qualities = [
+      "Bluray-1080p" "WEBRip-1080p" "WEBDL-1080p" "HDTV-1080p" "Bluray-720p" "WEBRip-720p"
+      "WEBDL-720p" "HDTV-720p" "Bluray-576p" "Bluray-480p" "WEBRip-480p" "WEBDL-480p" "DVD"
+      "SDTV"
+    ];
+  }] else [
+    (on "Bluray-1080p") (web "1080p") (on "HDTV-1080p") (on "Bluray-720p") (web "720p")
+    (on "HDTV-720p") (on "Bluray-576p") (on "Bluray-480p") (web "480p") (on "DVD") (on "SDTV")
+  ]) ++ map on [ "Bluray-1080p Remux" "Raw-HD" "Unknown" ] ++ [
+    (off "Bluray-2160p Remux") (off "Bluray-2160p") (web "2160p" // { enabled = false; })
+    (off "HDTV-2160p")
+  ];
+
+  # Original keeps the presets' cutoffs (Radarr Bluray-1080p; Sonarr WEB 1080p, so a season is
+  # not fetched again for a BluRay unless that also scores higher) and their 10000 score cap.
+  # The dub profiles' cutoff is the group; they upgrade by score until a 1080p dub with no
+  # penalty format (langScore + 120000).
+  profile = app: name: let grouped = name != "Original"; in {
+    trash_id = trash.${app}.profile;
+    inherit name;
+    min_format_score = floor;
+    upgrade = if grouped
+      then { allowed = true; until_quality = "Up to 1080p"; until_score = langScore + resolutionScore."1080"; }
+      else { allowed = true; until_quality = if app == "radarr" then "Bluray-1080p" else "WEB 1080p"; };
+    qualities = (if app == "radarr" then radarrQualities else sonarrQualities) { inherit grouped; };
+  } // lib.optionalAttrs (app == "sonarr") {
+    # Sonarr 5 keeps sizes per profile, so the minimum sizes go here, not on the instance.
+    quality_definition = {
+      type = "series";
+      # Only the guide's qualities can be named here; Sonarr's own 2 MB/min for the SD ones
+      # stays (about 90 MB an episode, below any real release).
+      qualities = minSizeZero [
+        "HDTV-720p" "WEBRip-720p" "WEBDL-720p" "Bluray-720p" "HDTV-1080p" "WEBRip-1080p"
+        "WEBDL-1080p" "Bluray-1080p" "Bluray-1080p Remux"
+      ];
+    };
+  };
+
+  # Recyclarr custom_formats from { ids = [ trash_id ... ]; scores = { profile = score; }; }.
+  scoreList = map ({ ids, scores }: {
+    trash_ids = ids;
+    assign_scores_to = lib.mapAttrsToList (name: score: { inherit name score; }) scores;
+  });
+  everywhere = score: lib.genAttrs profileNames (_: score);
+  customFormats = app: scoreList ([
+    { ids = [ trash.${app}.notOriginal ]; scores = { Original = ban; }; }
+    { ids = [ trash.${app}.brDisk trash.${app}.extras ] ++ lib.optional (app == "radarr") trash.radarr.threeD;
+      scores = everywhere ban; }
+    { ids = [ "indehome-audio-hindi" ]; scores = { Hindi = langScore; }; }
+    { ids = [ "indehome-audio-english" ]; scores = { English = langScore; }; }
+    { ids = [ "indehome-not-hindi-or-original" ]; scores = { Hindi = ban; }; }
+    { ids = [ "indehome-not-english-or-original" ]; scores = { English = ban; }; }
+  ] ++ map (r: {
+    ids = [ "indehome-resolution-${r}p" ];
+    scores = { Hindi = resolutionScore.${r}; English = resolutionScore.${r}; };
+  }) [ "1080" "720" "576" "480" ]);
 in
 {
   options.indehome = {
+    recyclarr.extraResourceProviders = lib.mkOption {
+      type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+      default = [ ];
+      description = "Recyclarr resource providers before our own formats (the VM test's pinned guides).";
+    };
+    # Read-only, for the option checks.
+    recyclarr.settingsFile = lib.mkOption { internal = true; readOnly = true; default = recyclarrSettings; };
+    recyclarr.ownFormats = lib.mkOption {
+      internal = true;
+      readOnly = true;
+      default = { radarr = ownFormats 26; sonarr = ownFormats 27; };
+    };
     radarr = appOptions "radarr";
     sonarr = appOptions "sonarr";
     arr.qbittorrentPasswordFile = lib.mkOption {
@@ -321,7 +458,7 @@ in
 
       # Recyclarr 8 (guide-backed profiles): a profile `trash_id` brings the guide's qualities, its
       # custom formats and scores, and its default custom format groups (unwanted formats, x265 at
-      # 1080p, ...). The same trash_id twice gives a named variant ("Any language").
+      # 1080p, ...). The same trash_id three times gives the three named profiles.
       services.recyclarr = {
         enable = true;
         schedule = "*-*-* 05:00:00"; # after the 03:00 backup and the 04:00 music upload
@@ -330,38 +467,35 @@ in
             base_url = "http://127.0.0.1:7878";
             api_key._secret = config.indehome.radarr.apiKeyFile;
             delete_old_custom_formats = false;
-            quality_definition.type = "movie";
-            # Recyclarr 8.8.1 has no `language` key: it creates both profiles with language
+            quality_definition = {
+              type = "movie";
+              qualities = minSizeZero [
+                "HDTV-720p" "WEBDL-720p" "WEBRip-720p" "Bluray-720p" "HDTV-1080p" "WEBDL-1080p"
+                "WEBRip-1080p" "Bluray-1080p" "Remux-1080p"
+              ];
+            };
+            # Recyclarr 8.8.1 has no `language` key: it creates the profiles with language
             # Original and never changes it after. Radarr's profile language Any is not set here.
-            quality_profiles = [
-              { trash_id = trash.radarr.profile; name = "HD Bluray + WEB"; }
-              { trash_id = trash.radarr.profile; name = "Any language"; }
-            ];
-            custom_formats = [{
-              trash_ids = [ trash.radarr.notOriginal ];
-              assign_scores_to = [{ name = "HD Bluray + WEB"; score = -10000; }];
-            }];
+            quality_profiles = map (profile "radarr") profileNames;
+            custom_formats = customFormats "radarr";
           };
           sonarr.sonarr = {
             base_url = "http://127.0.0.1:8989";
             api_key._secret = config.indehome.sonarr.apiKeyFile;
             delete_old_custom_formats = false;
             quality_definition.type = "series";
-            quality_profiles = [
-              ({ trash_id = trash.sonarr.profile; name = "WEB-1080p"; } // sonarrQualityOverride)
-              ({ trash_id = trash.sonarr.profile; name = "Any language"; } // sonarrQualityOverride)
-            ];
-            # For WEB-1080p this default group's only default format is "Language: Not Original",
-            # and a default group goes to every variant: skipped, and the format added to WEB-1080p
-            # alone below.
+            quality_profiles = map (profile "sonarr") profileNames;
+            # This default group's only default format is "Language: Not Original", and a default
+            # group goes to every profile: skipped, and the format scored for Original alone.
             custom_format_groups.skip = [ trash.sonarr.languageGroup ];
-            custom_formats = [{
-              trash_ids = [ trash.sonarr.notOriginal ];
-              assign_scores_to = [{ name = "WEB-1080p"; score = -10000; }];
-            }];
+            custom_formats = customFormats "sonarr";
           };
         };
       };
+
+      # Recyclarr reads settings.yml (its resource providers) from its config dir,
+      # RECYCLARR_CONFIG_DIR=/var/lib/recyclarr.
+      systemd.tmpfiles.rules = [ "L+ /var/lib/recyclarr/settings.yml - - - - ${recyclarrSettings}" ];
 
       # Order: apps -> Recyclarr -> setups (the setups want it, see above). The apps' API keys come
       # from their environment files, so Recyclarr needs nothing from the setups. A failed sync
@@ -380,6 +514,21 @@ in
           # Oneshot has no start timeout by default; the setups wait for this unit, so a hung
           # app or a stalled GitHub fetch must end (2 x 5 min wait + the sync).
           TimeoutStartSec = "15min";
+        };
+      };
+
+      # A deploy that changes the quality rules applies them at once, not at the next 05:00 run.
+      # Recyclarr itself can't be RemainAfterExit (its timer could no longer start it), so this
+      # stays active and switch-to-configuration restarts it when the configuration changes.
+      systemd.services.recyclarr-on-change = {
+        description = "Run Recyclarr when its configuration changes";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "systemd-tmpfiles-resetup.service" ]; # settings.yml relinked first
+        restartTriggers = [ (builtins.toJSON config.services.recyclarr.configuration) recyclarrSettings ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${config.systemd.package}/bin/systemctl start --no-block recyclarr.service";
         };
       };
 
