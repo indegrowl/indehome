@@ -4,6 +4,7 @@ import _path  # noqa: F401
 from bot import Bot
 from events import I, L, PLAYERS, ist_ms, msg, redaction, result_body
 from fake_client import ME, FakeClient
+from matrix import MatrixError
 from tracker import Tracker
 
 D5 = ist_ms(2026, 12, 5)
@@ -173,3 +174,42 @@ class BotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Stop(Exception):
+    pass
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_pin_retried_after_moderator_grant(self):
+        c = FakeClient()
+        c.pin_forbidden = True
+        b = make(c, Clock(D5))
+        b.start()
+        self.assertEqual(c.pinned_ids, [])
+        c.pin_forbidden = False   # the owner makes @wordle a moderator; nobody posts
+        b.step()
+        self.assertEqual(c.pinned_ids, [originals(c)[0]["event_id"]])
+
+    def test_run_survives_startup_failure(self):
+        c = FakeClient()
+        sends = []
+        orig = c.send_text
+
+        def flaky_send(room, body):
+            sends.append(1)
+            if len(sends) == 1:
+                raise MatrixError(403, "M_FORBIDDEN")
+            return orig(room, body)
+        c.send_text = flaky_send
+        sleeps = []
+        b = Bot(c, Tracker(PLAYERS, 1995), "#wordle:home.test", "Wordle",
+                now_ms=Clock(D5), sleep=sleeps.append)
+
+        def stop():
+            raise Stop
+        b.step = stop
+        with self.assertRaises(Stop):
+            b.run()
+        self.assertEqual(sleeps, [30])
+        self.assertEqual(len(originals(c)), 1)

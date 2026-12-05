@@ -31,6 +31,7 @@ class Bot:
         self.next_batch: str | None = None
         self.board_id: str | None = None
         self.last_text: str | None = None
+        self.pin_pending = False  # the last pin failed (no moderator rights yet): retry each step
         self.own: dict[str, int] = {}     # my original messages: event_id -> ts
         self.redacted: set[str] = set()
 
@@ -110,8 +111,11 @@ class Bot:
             if self.board_id not in pins:
                 self.client.set_pinned(self.room_id, pins + [self.board_id])
                 self.log.info("pinned the board")
+            self.pin_pending = False
         except MatrixError as e:
-            self.log.warning("can't pin the board (%s); is @wordle a moderator?", e)
+            if not self.pin_pending:
+                self.log.warning("can't pin the board (%s); is @wordle a moderator?", e)
+            self.pin_pending = True
 
     def update(self, force: bool = False) -> None:
         text = self.tracker.board(self.now_ms())
@@ -133,9 +137,17 @@ class Bot:
         self.next_batch = r["next_batch"]
         self._see(self._timeline(r).get("events", []))
         self.update()
+        if self.pin_pending and self.board_id is not None:
+            self._ensure_pinned()
 
     def run(self) -> None:
-        self.start()
+        while True:
+            try:
+                self.start()
+                break
+            except MatrixError as e:
+                self.log.warning("start failed (%s); trying again in 30 s", e)
+                self.sleep(30)
         while True:
             try:
                 self.step()
