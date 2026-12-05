@@ -52,10 +52,11 @@ class Client:
                 raw = resp.read()
                 return resp.status, (json.loads(raw) if raw else {})
         except urllib.error.HTTPError as e:
-            try:
-                parsed = json.loads(e.read() or b"{}")
-            except ValueError:
-                parsed = {}
+            with e:
+                try:
+                    parsed = json.loads(e.read() or b"{}")
+                except ValueError:
+                    parsed = {}
             return e.code, parsed if isinstance(parsed, dict) else {}
 
     def _request(self, method, base, path, body=None, *, query=None, timeout=60, auth=True):
